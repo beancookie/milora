@@ -1,0 +1,568 @@
+//! 文档转 Markdown：把 `kb\` 下的原始文档转换到派生目录（默认 `.kb-data\markdown`）。
+//!
+//! 原始文件始终保留；派生目录是预览和检索的统一来源。`sync` 按「大小 + 修改时间」
+//! 增量转换，转换失败只记录，不影响其余文档。
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use crate::config::Config;
+use crate::store::{DocRow, Store};
+
+/// 派生目录结构版本；变化时强制重新转换。
+const READY_VERSION: &str = "1";
+/// 纯文本格式：原样输出。
+const PLAIN: &[&str] = &["md", "markdown", "txt", "text", "log", "rst", "adoc", "org", "tex"];
+/// 源码格式：放进带语言标记的代码块。
+const CODE: &[&str] = &[
+    "rs", "py", "js", "mjs", "cjs", "ts", "tsx", "jsx", "java", "kt", "c", "h", "cpp", "hpp",
+    "cc", "cs", "go", "rb", "php", "sh", "bash", "zsh", "ps1", "sql", "css", "scss", "less",
+    "vue", "lua", "pl", "swift", "dart", "r", "scala", "clj", "hs", "ex", "exs", "zig", "nim",
+];
+/// 配置格式：放进代码块。
+const CONFIG: &[&str] = &["yaml", "yml", "toml", "ini", "cfg", "conf", "env", "properties"];
+/// 标记语言：抽取正文。
+const MARKUP: &[&str] = &["html", "htm", "xml", "svg"];
+
+/// 转换失败的类型，供调用方决定回退方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConvertError {
+    /// 扫描版 PDF，需要 OCR。
+    Ocr,
+    /// 不支持的格式。
+    Unsupported,
+    /// 加密文档。
+    Encrypted,
+    /// 结构损坏或没有可提取内容。
+    Malformed,
+    /// 超出资源上限。
+    TooLarge,
+    /// 读写失败。
+    Io,
+}
+
+impl ConvertError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Ocr => "needsOcr",
+            Self::Unsupported => "unsupported",
+            Self::Encrypted => "encrypted",
+            Self::Malformed => "malformed",
+            Self::TooLarge => "resourceLimit",
+            Self::Io => "io",
+        }
+    }
+}
+
+impl From<anydoc::ConvertError> for ConvertError {
+    fn from(error: anydoc::ConvertError) -> Self {
+        use anydoc::ConvertError as Source;
+        match error {
+            Source::NeedsOcr { .. } => Self::Ocr,
+            Source::Unsupported(_) => Self::Unsupported,
+            Source::Encrypted => Self::Encrypted,
+            Source::ResourceLimit { .. } => Self::TooLarge,
+            Source::Malformed { .. } | Source::MissingPart { .. } => Self::Malformed,
+            Source::Io(_) => Self::Io,
+            _ => Self::Malformed,
+        }
+    }
+}
+
+/// 一次同步的结果。
+#[derive(Debug, Default, Clone)]
+pub struct Summary {
+    /// 已就绪（本次转换或复用）的文件数。
+    pub ok: usize,
+    /// 本次实际转换的文件数。
+    pub converted: usize,
+    /// 转换失败或被跳过的文件数。
+    pub skipped: usize,
+    /// 清理掉的孤儿派生文件数。
+    pub removed: usize,
+    /// 本次新出现的失败。
+    pub failed: Vec<Failure>,
+    /// 本次扫描得到的原始语料指纹（路径 + 大小 + 修改时间）。
+    pub fingerprint: String,
+}
+
+/// 单个转换失败。
+#[derive(Debug, Clone)]
+pub struct Failure {
+    /// 原始文件的相对路径。
+    pub path: String,
+    /// [`ConvertError::code`]。
+    pub code: &'static str,
+}
+
+/// 派生文件路径：在原相对路径后追加 `.md`（`docs\a.pdf → docs\a.pdf.md`）。
+pub fn derived_rel(rel: &Path) -> PathBuf {
+    let mut name = rel.as_os_str().to_os_string();
+    name.push(".md");
+    PathBuf::from(name)
+}
+
+pub fn derived_path(index_dir: &Path, rel: &Path) -> PathBuf {
+    index_dir.join(derived_rel(rel))
+}
+
+/// 是否已完成首次全量转换。
+pub fn is_ready(store: &Store) -> bool {
+    store.meta("convert_version").as_deref() == Some(READY_VERSION)
+}
+
+/// 清理派生目录与转换状态，准备全量重建；不动设置和聊天记录。
+pub fn reset(cfg: &Config, store: &Store) {
+    // 防御性检查：绝不删除原始语料目录。
+    if cfg.index_dir != cfg.kb_dir {
+        let _ = std::fs::remove_dir_all(&cfg.index_dir);
+    }
+    store.remove_all_documents();
+    store.remove_meta("convert_version");
+}
+
+/// 增量同步：只转换新增/变化的文件，清理原文件已删除的记录。
+pub fn sync(cfg: &Config, store: &Store) -> std::io::Result<Summary> {
+    std::fs::create_dir_all(&cfg.index_dir)?;
+    let files = crate::import::list_files(&cfg.kb_dir);
+    let mut existing = store.documents();
+    let mut summary = Summary {
+        fingerprint: fingerprint(&files),
+        ..Summary::default()
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut upserts: Vec<DocRow> = Vec::new();
+
+    for file in &files {
+        seen.insert(file.path.clone());
+        let rel = Path::new(&file.path);
+        let dest = derived_path(&cfg.index_dir, rel);
+
+        if let Some(row) = existing.remove(&file.path) {
+            if row.size == file.size && row.mtime == file.modified {
+                if row.status == "failed" {
+                    summary.skipped += 1;
+                    continue;
+                }
+                if dest.is_file() {
+                    summary.ok += 1;
+                    continue;
+                }
+            }
+        }
+
+        match convert_file(&cfg.kb_dir, rel, &dest) {
+            Ok(()) => {
+                upserts.push(DocRow::ok(&file.path, file.size, file.modified));
+                summary.ok += 1;
+                summary.converted += 1;
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&dest);
+                upserts.push(DocRow::failed(
+                    &file.path,
+                    file.size,
+                    file.modified,
+                    error.code(),
+                ));
+                summary.skipped += 1;
+                summary.failed.push(Failure {
+                    path: file.path.clone(),
+                    code: error.code(),
+                });
+            }
+        }
+    }
+
+    let deletes: Vec<String> = existing.keys().cloned().collect();
+    summary.removed = deletes.len();
+    // 有文件从语料中消失时，顺带清理预览按需生成、没有登记到清单的派生文件。
+    if !deletes.is_empty() {
+        cleanup_derived(cfg, &seen);
+    }
+    store
+        .apply_documents(&upserts, &deletes)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    store.set_meta("convert_version", READY_VERSION);
+    Ok(summary)
+}
+
+/// 原始语料指纹：路径 + 大小 + 修改时间，排序后哈希。
+pub fn fingerprint(files: &[crate::import::CorpusFile]) -> String {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for file in files {
+        file.path.hash(&mut hasher);
+        file.size.hash(&mut hasher);
+        file.modified.hash(&mut hasher);
+    }
+    format!("{:016x}", hasher.finish())
+}
+
+/// 扫描派生目录，删除不属于当前语料的 `.md` 文件（预览按需生成、尚未登记的孤儿）。
+fn cleanup_derived(cfg: &Config, seen: &HashSet<String>) -> usize {
+    let mut expected: HashSet<String> = HashSet::new();
+    for key in seen {
+        let derived = derived_rel(Path::new(key));
+        expected.insert(derived.to_string_lossy().replace('\\', "/").to_lowercase());
+    }
+
+    let mut removed = 0;
+    let mut stack = vec![cfg.index_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if !entry.file_name().to_string_lossy().starts_with('.') {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if !path
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("md"))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(&cfg.index_dir) else {
+                continue;
+            };
+            let rel = rel
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+                .to_lowercase();
+            if !expected.contains(&rel) && std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+fn convert_file(kb_dir: &Path, rel: &Path, dest: &Path) -> Result<(), ConvertError> {
+    let source = kb_dir.join(rel);
+    let bytes = std::fs::read(&source).map_err(|_| ConvertError::Io)?;
+    let ext = rel
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let text = convert_bytes(&bytes, &ext)?;
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| ConvertError::Io)?;
+    }
+    std::fs::write(dest, text).map_err(|_| ConvertError::Io)
+}
+
+/// 预览用：读取派生 Markdown；缺失或过期时按需转换并写回。
+///
+/// 同时把结果登记到 `documents`，这样预览按需生成的文件在原始文件被删除后
+/// 也能被下一次同步识别出来。
+pub fn ensure_text(
+    store: &Store,
+    relative: &str,
+    original: &Path,
+    derived: &Path,
+    ext: &str,
+) -> Result<String, ConvertError> {
+    if is_fresh(original, derived) {
+        if let Ok(text) = std::fs::read_to_string(derived) {
+            if let Some((size, mtime)) = file_stamp(original) {
+                store.upsert_document(&DocRow::ok(relative, size, mtime));
+            }
+            return Ok(text);
+        }
+    }
+    let bytes = std::fs::read(original).map_err(|_| ConvertError::Io)?;
+    match convert_bytes(&bytes, ext) {
+        Ok(text) => {
+            if let Some(parent) = derived.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(derived, &text);
+            // 预览按需生成了新的派生文件，提醒下一次更新不要走「无变化」快路径。
+            store.set_meta("index_dirty", "1");
+            if let Some((size, mtime)) = file_stamp(original) {
+                store.upsert_document(&DocRow::ok(relative, size, mtime));
+            }
+            Ok(text)
+        }
+        Err(error) => {
+            if let Some((size, mtime)) = file_stamp(original) {
+                store.upsert_document(&DocRow::failed(relative, size, mtime, error.code()));
+            }
+            Err(error)
+        }
+    }
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, u64)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0);
+    Some((metadata.len(), modified))
+}
+
+fn is_fresh(original: &Path, derived: &Path) -> bool {
+    let source = original.metadata().and_then(|meta| meta.modified()).ok();
+    let target = derived.metadata().and_then(|meta| meta.modified()).ok();
+    match (source, target) {
+        (Some(source), Some(target)) => target >= source,
+        _ => false,
+    }
+}
+
+/// 按扩展名把字节转换成 GitHub-Flavored Markdown。
+pub fn convert_bytes(bytes: &[u8], ext: &str) -> Result<String, ConvertError> {
+    let ext = ext.to_ascii_lowercase();
+    if ext.is_empty() || PLAIN.contains(&ext.as_str()) {
+        return Ok(decode(bytes));
+    }
+    if CODE.contains(&ext.as_str()) {
+        return Ok(fence(&decode(bytes), &ext));
+    }
+    if CONFIG.contains(&ext.as_str()) {
+        return Ok(fence(&decode(bytes), &ext));
+    }
+    if MARKUP.contains(&ext.as_str()) {
+        return Ok(html_to_text(&decode(bytes)));
+    }
+    if ext == "json" {
+        let text = decode(bytes);
+        let formatted = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|value| serde_json::to_string_pretty(&value).ok())
+            .unwrap_or(text);
+        return Ok(fence(&formatted, "json"));
+    }
+    if ext == "csv" {
+        let text = decode(bytes);
+        return anydoc::to_markdown_bytes(text.as_bytes(), anydoc::Format::Csv)
+            .map_err(ConvertError::from);
+    }
+    if ext == "tsv" {
+        return Ok(tsv_to_markdown(&decode(bytes)));
+    }
+
+    let format = anydoc::Format::from_extension(&ext);
+    let markdown = anydoc::to_markdown_bytes(bytes, format).map_err(ConvertError::from)?;
+    if markdown.trim().is_empty() {
+        return Err(ConvertError::Malformed);
+    }
+    Ok(markdown)
+}
+
+/// 探测编码并解码（优先 UTF-8，其次 GBK 等）。
+pub fn decode(bytes: &[u8]) -> String {
+    let mut detector =
+        chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
+    detector.feed(bytes, true);
+    let encoding = detector.guess(None, chardetng::Utf8Detection::Allow);
+    let (text, _, _) = encoding.decode(bytes);
+    text.into_owned()
+}
+
+fn fence(text: &str, lang: &str) -> String {
+    let marker = if text.contains("```") { "````" } else { "```" };
+    format!("{marker}{lang}\n{}\n{marker}", text.trim_end())
+}
+
+fn tsv_to_markdown(text: &str) -> String {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()).take(500) {
+        rows.push(
+            line.split('\t')
+                .take(40)
+                .map(|cell| cell.replace('|', "\\|").trim().to_string())
+                .collect(),
+        );
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    let width = rows.iter().map(|row| row.len()).max().unwrap_or(0);
+    let mut out = String::new();
+    for (index, row) in rows.iter().enumerate() {
+        let mut cells = row.clone();
+        cells.resize(width, String::new());
+        out.push('|');
+        for cell in &cells {
+            out.push(' ');
+            out.push_str(cell);
+            out.push(' ');
+            out.push('|');
+        }
+        out.push('\n');
+        if index == 0 {
+            out.push('|');
+            for _ in 0..width {
+                out.push_str(" --- |");
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// 极简 HTML → 文本：去掉脚本/样式和标签，保留段落换行。
+fn html_to_text(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let bytes = html.as_bytes();
+    let mut out = String::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'<' {
+            let Some(offset) = html[index..].find('>') else {
+                break;
+            };
+            let end = index + offset;
+            let raw = html[index + 1..end].trim();
+            let closing = raw.starts_with('/');
+            let name = raw
+                .trim_start_matches('/')
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('/')
+                .to_ascii_lowercase();
+            if !closing && (name == "script" || name == "style") {
+                let close = format!("</{name}");
+                if let Some(position) = lower[end..].find(&close) {
+                    let after = lower[end + position..]
+                        .find('>')
+                        .map(|spot| end + position + spot + 1)
+                        .unwrap_or(bytes.len());
+                    index = after;
+                    continue;
+                }
+                break;
+            }
+            if matches!(
+                name.as_str(),
+                "p" | "div"
+                    | "br"
+                    | "li"
+                    | "tr"
+                    | "h1"
+                    | "h2"
+                    | "h3"
+                    | "h4"
+                    | "h5"
+                    | "h6"
+                    | "table"
+                    | "ul"
+                    | "ol"
+                    | "blockquote"
+                    | "section"
+                    | "article"
+            ) && !out.is_empty()
+                && !out.ends_with('\n')
+            {
+                out.push('\n');
+            }
+            index = end + 1;
+        } else {
+            let next = html[index..]
+                .find('<')
+                .map(|offset| index + offset)
+                .unwrap_or(bytes.len());
+            out.push_str(&decode_entities(&html[index..next]));
+            index = next;
+        }
+    }
+
+    let mut collapsed = String::new();
+    let mut blank = 0;
+    for line in out.lines() {
+        let line = line.trim_end();
+        if line.trim().is_empty() {
+            blank += 1;
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        collapsed.push_str(line);
+        collapsed.push('\n');
+    }
+    collapsed.trim().to_string()
+}
+
+fn decode_entities(text: &str) -> String {
+    text.replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_text_and_code_are_wrapped() {
+        assert_eq!(convert_bytes("你好".as_bytes(), "md").unwrap(), "你好");
+        let code = convert_bytes(b"fn main() {}", "rs").unwrap();
+        assert!(code.starts_with("```rs\n"));
+        assert!(code.trim_end().ends_with("```"));
+    }
+
+    #[test]
+    fn json_is_pretty_printed() {
+        let md = convert_bytes(br#"{"a":1,"b":[2]}"#, "json").unwrap();
+        assert!(md.contains("\"a\": 1"));
+        assert!(md.contains("```json"));
+    }
+
+    #[test]
+    fn csv_becomes_a_table() {
+        let md = convert_bytes("name,age\nAlice,30\n".as_bytes(), "csv").unwrap();
+        assert!(md.contains('|'));
+        assert!(md.contains("Alice"));
+    }
+
+    #[test]
+    fn tsv_becomes_a_table() {
+        let md = tsv_to_markdown("a\tb\n1\t2\n");
+        assert!(md.contains("| a | b |"));
+        assert!(md.contains("| 1 | 2 |"));
+    }
+
+    #[test]
+    fn html_tags_are_removed() {
+        let md = html_to_text("<h1>标题</h1><p>正文 &amp; 更多</p><script>x()</script>");
+        assert!(md.contains("标题"));
+        assert!(md.contains("正文 & 更多"));
+        assert!(!md.contains("<h1>"));
+        assert!(!md.contains("x()"));
+    }
+
+    #[test]
+    fn derives_markdown_path_by_appending_suffix() {
+        assert_eq!(
+            derived_rel(Path::new(r"docs\a.pdf")),
+            PathBuf::from(r"docs\a.pdf.md")
+        );
+        assert_eq!(
+            derived_rel(Path::new(r"docs\a.md")),
+            PathBuf::from(r"docs\a.md.md")
+        );
+    }
+}

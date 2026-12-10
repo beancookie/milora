@@ -1,0 +1,436 @@
+@import "tailwindcss" source(none);
+@source "./web";
+
+/* daisyUI 5：内置皮肤 + 自定义 Milora 暗色皮肤 */
+@plugin "daisyui" {
+  themes: light, nord, dracula, sunset, forest;
+  logs: false;
+}
+
+@plugin "daisyui/theme" {
+  name: "milora";
+  default: true;
+  color-scheme: dark;
+  --color-base-100: #0b1220;
+  --color-base-200: #111a2c;
+  --color-base-300: #1c2740;
+  --color-base-content: #e6edf7;
+  --color-primary: #7c8cff;
+  --color-primary-content: #0a1020;
+  --color-secondary: #38bdf8;
+  --color-secondary-content: #06121f;
+  --color-accent: #f472b6;
+  --color-accent-content: #20060f;
+  --color-neutral: #1f2c42;
+  --color-neutral-content: #dbe6f7;
+  --color-info: #60a5fa;
+  --color-info-content: #04101f;
+  --color-success: #34d399;
+  --color-success-content: #04140d;
+  --color-warning: #fbbf24;
+  --color-warning-content: #1b1202;
+  --color-error: #f87171;
+  --color-error-content: #1f0505;
+  --radius-selector: 1rem;
+  --radius-field: 0.45rem;
+  --radius-box: 0.7rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+/* 语义别名：让旧组件和 JS 内联样式跟随 daisyUI 皮肤 */
+@theme static {
+  --color-bg: var(--color-base-100);
+  --color-panel: var(--color-base-200);
+  --color-panel-alt: var(--color-base-300);
+  --color-edge: var(--color-base-300);
+  --color-ink: var(--color-base-content);
+  --color-muted: color-mix(in oklab, var(--color-base-content) 62%, transparent);
+  --color-accent: var(--color-primary);
+  --color-accent-hover: color-mix(in oklab, var(--color-primary) 82%, var(--color-base-content));
+  --color-accent-soft: color-mix(in oklab, var(--color-primary) 14%, transparent);
+  --color-ok: var(--color-success);
+  --color-bad: var(--color-error);
+
+  --font-sans: "Microsoft YaHei", "PingFang SC", "Source Han Sans CN", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "Consolas", ui-monospace, monospace;
+}
+
+@layer components {
+  .panel {
+    @apply rounded-box border border-base-300 bg-base-200;
+  }
+  .section {
+    @apply font-mono text-[11px] font-medium tracking-wide text-base-content/55;
+  }
+  .pill {
+    @apply inline-flex shrink-0 items-center gap-1.5 rounded-full border border-base-300 bg-base-100 px-2.5 py-1 text-[10.5px] text-base-content/60;
+  }
+  .btn-chip {
+    @apply w-fit rounded-full border border-base-300 bg-base-100 px-3 py-1.5 text-[11.5px] text-base-content transition hover:border-primary hover:bg-primary/10;
+  }
+  .source-card {
+    @apply mb-2 flex flex-col gap-1.5 rounded-field border border-base-300 bg-base-100 p-2;
+  }
+  .source-card[data-active="true"] {
+    @apply border-primary;
+  }
+  .source-head {
+    @apply flex w-full items-center gap-1.5 rounded-field px-1.5 py-1 text-left transition hover:bg-base-300/60;
+  }
+  .source-open {
+    @apply w-fit rounded-field border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[9.5px] text-primary transition hover:bg-primary/20;
+  }
+  .bubble-user {
+    @apply w-full rounded-box border border-primary/30 bg-primary/10 px-3 py-2.5;
+  }
+  .bubble-assistant {
+    @apply flex w-full flex-col gap-2 rounded-box border border-base-300 bg-base-100 px-3 py-2.5;
+  }
+  .cite {
+    @apply rounded-field border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary transition hover:bg-primary/20;
+  }
+  .inline-code {
+    @apply rounded bg-base-300/60 px-1 py-0.5 font-mono text-[12px] text-primary;
+  }
+
+  /* 皮肤选择器 */
+  .theme-swatch {
+    @apply inline-block h-4 w-4 shrink-0 rounded-full border border-base-content/20;
+    background: linear-gradient(135deg, var(--sw-a), var(--sw-b));
+  }
+  .theme-option {
+    @apply flex w-full items-center gap-2 rounded-field px-2 py-1.5 text-left text-[12px] text-base-content/80 transition hover:bg-base-300;
+  }
+  .theme-option[data-active="true"] {
+    @apply bg-primary/15 text-primary;
+  }
+
+  /* 顶部页面导航 */
+  .nav-tabs {
+    @apply flex items-center gap-0.5 rounded-full border border-base-300 bg-base-200 p-0.5;
+  }
+  .nav-tab {
+    @apply rounded-full px-2.5 py-1 text-[11px] text-base-content/55 transition hover:text-base-content;
+  }
+  .nav-tab.is-active {
+    @apply bg-primary/15 text-primary;
+  }
+
+  /* 对话页的历史会话列表 */
+  .history-item {
+    @apply flex items-center gap-1 rounded-field border border-transparent px-1 py-0.5 transition hover:border-base-300/70 hover:bg-base-300/40;
+  }
+  .history-item[data-active="true"] {
+    @apply border-primary/40 bg-primary/10;
+  }
+  .history-main {
+    @apply flex min-w-0 flex-1 flex-col gap-0.5 rounded-field px-1.5 py-1 text-left;
+  }
+  .history-title {
+    @apply w-full truncate text-[11.5px] text-base-content;
+  }
+  .history-item[data-active="true"] .history-title {
+    @apply text-primary;
+  }
+  .history-meta {
+    @apply w-full truncate text-[9.5px] text-base-content/45;
+  }
+  .history-delete {
+    @apply shrink-0 rounded-field px-1.5 py-0.5 text-[13px] leading-none text-base-content/40 transition hover:bg-base-300 hover:text-error;
+  }
+  .history-empty {
+    @apply px-2 py-1 text-[10.5px] text-base-content/45;
+  }
+  .history-group {
+    @apply mt-2 px-2 pb-0.5 font-mono text-[9.5px] tracking-wide text-base-content/40;
+  }
+  .history-group:first-child {
+    @apply mt-0;
+  }
+
+  /* 对话页底部输入框 */
+  .composer {
+    @apply flex flex-col gap-1.5 rounded-box border border-base-300 bg-base-200 p-2 transition-colors focus-within:border-primary/60;
+  }
+  .composer-input {
+    @apply max-h-40 w-full resize-none bg-transparent px-1.5 pt-1 text-[13px] leading-relaxed text-base-content outline-none placeholder:text-base-content/35;
+  }
+  .composer-bar {
+    @apply flex items-center justify-between gap-2;
+  }
+  .composer-hint {
+    @apply min-w-0 flex-1 truncate px-1 text-[10.5px] text-base-content/45;
+  }
+  .model-button {
+    @apply flex max-w-[240px] cursor-pointer items-center gap-1.5 rounded-full border border-base-300 bg-base-100 px-2.5 py-1 text-[11px] text-base-content/75 transition hover:border-primary hover:text-base-content;
+  }
+  .model-dot {
+    @apply h-1.5 w-1.5 shrink-0 rounded-full bg-primary;
+  }
+  .model-row {
+    @apply flex w-full flex-col gap-0.5 rounded-field px-2 py-1.5 text-left transition hover:bg-base-300;
+  }
+  .model-row[data-active="true"] {
+    @apply bg-primary/15;
+  }
+  .model-row:disabled {
+    @apply cursor-not-allowed opacity-45;
+  }
+  .model-row[data-active="true"]:disabled {
+    @apply opacity-100;
+  }
+
+  /* 对话页右侧来源抽屉：参与布局，展开时压缩对话栏，不覆盖输入框 */
+  .sources-drawer {
+    @apply w-0 shrink-0 overflow-hidden opacity-0 transition-all duration-200;
+  }
+  .sources-drawer[data-open="true"] {
+    @apply ml-2.5 w-[320px] opacity-100;
+  }
+  .sources-drawer[data-open="false"] {
+    @apply pointer-events-none;
+  }
+
+  /* 侧栏折叠 */
+  #sidebar[data-collapsed="true"] {
+    @apply hidden;
+  }
+
+  /* 知识库页的索引状态卡 */
+  .index-card {
+    @apply flex flex-col rounded-box border border-base-300 bg-base-100 p-2.5;
+  }
+
+  /* 知识库页的文档列表 */
+  .corpus-row {
+    @apply flex items-center gap-1.5 rounded-md border border-transparent px-1.5 py-1.5 transition hover:border-base-300/60 hover:bg-base-300/40;
+  }
+  .corpus-row[data-active="true"] {
+    @apply border-primary/40 bg-primary/10;
+  }
+  .corpus-main {
+    @apply flex min-w-0 flex-1 flex-col gap-0.5 text-left;
+  }
+  .corpus-name {
+    @apply truncate text-[11.5px] text-base-content;
+  }
+  .corpus-meta {
+    @apply truncate text-[9.5px] text-base-content/45;
+  }
+  .corpus-actions {
+    @apply flex shrink-0 items-center gap-1;
+  }
+  /* 桌面端：操作按钮浮在行尾，悬停才出现，给文件名留出完整宽度 */
+  @media (hover: hover) and (pointer: fine) {
+    .corpus-row {
+      @apply relative;
+    }
+    .corpus-actions {
+      @apply pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 rounded-field border border-base-300 bg-base-200/95 p-1 opacity-0 shadow-lg transition-opacity;
+    }
+    .corpus-row:hover .corpus-actions,
+    .corpus-row:focus-within .corpus-actions {
+      @apply pointer-events-auto opacity-100;
+    }
+  }
+  .corpus-action {
+    @apply rounded-field border border-base-300 bg-base-100 px-1.5 py-0.5 text-[9.5px] text-base-content/65 transition hover:border-primary hover:text-primary;
+  }
+  .corpus-action.danger {
+    @apply hover:border-error hover:text-error;
+  }
+  .corpus-title {
+    @apply flex min-w-0 items-center gap-1.5;
+  }
+  .corpus-title .corpus-name {
+    @apply min-w-0;
+  }
+
+  /* 目录树：文件夹行更醒目，子级用引导线表达层级 */
+  .tree-node {
+    @apply min-w-0;
+  }
+  .tree-children {
+    @apply ml-[13px] border-l border-base-300/60 pl-1.5;
+  }
+  .tree-folder {
+    @apply flex cursor-pointer select-none items-center gap-1.5 rounded-md border border-transparent px-1.5 py-1.5 text-[12px] font-medium text-base-content/90 transition;
+    @apply hover:border-base-300/60 hover:bg-base-300/45 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary/50;
+  }
+  .tree-folder[data-open="true"] {
+    @apply bg-base-300/25;
+  }
+  .tree-chevron {
+    @apply flex h-4 w-4 shrink-0 items-center justify-center text-base-content/45 transition-transform duration-150;
+  }
+  .tree-folder[data-open="true"] .tree-chevron {
+    @apply rotate-90 text-base-content/70;
+  }
+  .tree-folder-icon {
+    @apply shrink-0 text-primary/60;
+  }
+  .tree-folder[data-open="true"] .tree-folder-icon {
+    @apply text-primary;
+  }
+  .tree-name {
+    @apply min-w-0 flex-1 truncate;
+  }
+  .tree-count {
+    @apply shrink-0 rounded-full bg-base-300/80 px-1.5 py-0.5 text-[9.5px] font-normal leading-none text-base-content/55;
+  }
+  .tree-folder-action {
+    @apply shrink-0 rounded-field border border-base-300 bg-base-100 px-1.5 py-0.5 text-[9.5px] text-base-content/60 transition hover:border-error hover:text-error;
+  }
+  /* 桌面端悬停才显示，触屏和键盘操作时始终可见 */
+  @media (hover: hover) and (pointer: fine) {
+    .tree-folder-action {
+      @apply opacity-0;
+    }
+    .tree-folder:hover .tree-folder-action,
+    .tree-folder:focus-within .tree-folder-action {
+      @apply opacity-100;
+    }
+  }
+  .tree-file-icon {
+    @apply shrink-0 text-base-content/30;
+  }
+  .tree-file .corpus-name {
+    @apply text-[11px] text-base-content/85;
+  }
+}
+
+/* 对话里的 Markdown 渲染 */
+.assistant-body > * + * {
+  margin-top: 0.5rem;
+}
+.assistant-body h1,
+.assistant-body h2,
+.assistant-body h3,
+.assistant-body h4 {
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--color-base-content);
+}
+.assistant-body h1 { font-size: 1.15rem; }
+.assistant-body h2 { font-size: 1.08rem; }
+.assistant-body h3 { font-size: 1.02rem; }
+.assistant-body p { line-height: 1.75; }
+.assistant-body ul { list-style: disc; padding-left: 1.25rem; }
+.assistant-body ol { list-style: decimal; padding-left: 1.25rem; }
+.assistant-body li { margin: 0.15rem 0; line-height: 1.65; }
+.assistant-body strong { color: var(--color-base-content); font-weight: 600; }
+.assistant-body pre.code {
+  overflow-x: auto;
+  border: 1px solid var(--color-base-300);
+  border-radius: var(--radius-field);
+  background: var(--color-base-300);
+  padding: 0.65rem 0.75rem;
+}
+.assistant-body pre.code code {
+  white-space: pre;
+  color: var(--color-base-content);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* 知识库预览：派生 Markdown 渲染出的文档排版 */
+.preview-doc {
+  max-width: 52rem;
+  color: color-mix(in oklab, var(--color-base-content) 82%, transparent);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.preview-doc > * + * {
+  margin-top: 0.6rem;
+}
+.preview-doc h1,
+.preview-doc h2,
+.preview-doc h3,
+.preview-doc h4,
+.preview-doc h5,
+.preview-doc h6 {
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--color-base-content);
+  margin-top: 1.1rem;
+}
+.preview-doc h1 { font-size: 1.35rem; }
+.preview-doc h2 { font-size: 1.18rem; }
+.preview-doc h3 { font-size: 1.05rem; }
+.preview-doc h4 { font-size: 0.98rem; }
+.preview-doc ul { list-style: disc; padding-left: 1.3rem; }
+.preview-doc ol { list-style: decimal; padding-left: 1.3rem; }
+.preview-doc li { margin: 0.15rem 0; }
+.preview-doc strong { color: var(--color-base-content); font-weight: 600; }
+.preview-doc a {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.preview-doc blockquote {
+  border-left: 3px solid var(--color-base-300);
+  padding-left: 0.8rem;
+  color: color-mix(in oklab, var(--color-base-content) 62%, transparent);
+}
+.preview-doc code {
+  border-radius: 0.25rem;
+  background: var(--color-base-300);
+  padding: 0.1rem 0.28rem;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.preview-doc pre {
+  overflow-x: auto;
+  border: 1px solid var(--color-base-300);
+  border-radius: var(--radius-field);
+  background: var(--color-base-300);
+  padding: 0.65rem 0.75rem;
+}
+.preview-doc pre code {
+  background: transparent;
+  padding: 0;
+  white-space: pre;
+  font-size: 12px;
+}
+.preview-doc table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.preview-doc th,
+.preview-doc td {
+  border: 1px solid var(--color-base-300);
+  padding: 0.3rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+.preview-doc th {
+  background: var(--color-base-300);
+  font-weight: 600;
+  color: var(--color-base-content);
+}
+.preview-doc hr {
+  border: 0;
+  border-top: 1px solid var(--color-base-300);
+  margin: 1rem 0;
+}
+.preview-doc img {
+  max-width: 100%;
+  border-radius: var(--radius-field);
+}
+.preview-frame {
+  width: 100%;
+  height: calc(100vh - 12rem);
+  min-height: 26rem;
+  border: 0;
+  border-radius: var(--radius-field);
+  background: #fff;
+}
+.preview-image {
+  max-width: 100%;
+  border-radius: var(--radius-field);
+}

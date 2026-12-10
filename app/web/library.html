@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="milora">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Milora 知识库</title>
+    <script>
+      // 首屏前恢复皮肤与语言，避免闪烁
+      try {
+        const theme = localStorage.getItem('milora.theme') || 'milora';
+        document.documentElement.dataset.theme = theme;
+        const saved = localStorage.getItem('milora.lang');
+        const lang = saved || ((navigator.language || '').toLowerCase().startsWith('en') ? 'en' : 'zh');
+        document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+      } catch {}
+    </script>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body data-title="library.title" class="h-screen overflow-hidden bg-base-100 font-sans text-base-content">
+    <div class="flex h-full flex-col gap-2 p-3">
+      <!-- 顶栏 -->
+      <header class="flex items-center gap-2.5">
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-3">
+            <h1 class="shrink-0 text-[21px] font-semibold leading-tight" data-i18n="library.title">Milora 知识库</h1>
+            <nav class="nav-tabs">
+              <a href="/" class="nav-tab" data-i18n="nav.chat">对话</a>
+              <a href="/library" class="nav-tab is-active" data-i18n="nav.library">知识库</a>
+            </nav>
+          </div>
+          <p class="truncate text-[11px] text-base-content/55" data-i18n="library.subtitle">
+            浏览资料，维护知识库
+          </p>
+        </div>
+        <span id="pill-xerj" class="pill"><span>●</span><span>xerj</span></span>
+        <span id="pill-llama" class="pill"><span>●</span><span>llama</span></span>
+
+        <details id="theme-menu" class="dropdown dropdown-end">
+          <summary class="btn btn-ghost btn-sm gap-1.5 font-normal" data-i18n-title="theme.title">
+            <span aria-hidden="true">◐</span><span id="theme-label" data-i18n="theme">主题</span>
+          </summary>
+          <div class="dropdown-content z-50 mt-1 w-52 rounded-box border border-base-300 bg-base-200 p-1.5 shadow-xl">
+            <button type="button" class="theme-option" data-theme-value="milora">
+              <span class="theme-swatch" style="--sw-a: #7c8cff; --sw-b: #0b1220"></span>
+              <span data-i18n="theme.milora">Milora 暗夜</span>
+            </button>
+            <button type="button" class="theme-option" data-theme-value="light">
+              <span class="theme-swatch" style="--sw-a: #2563eb; --sw-b: #f8fafc"></span>
+              <span data-i18n="theme.light">明亮</span>
+            </button>
+            <button type="button" class="theme-option" data-theme-value="nord">
+              <span class="theme-swatch" style="--sw-a: #88c0d0; --sw-b: #2e3440"></span>
+              <span data-i18n="theme.nord">北欧</span>
+            </button>
+            <button type="button" class="theme-option" data-theme-value="dracula">
+              <span class="theme-swatch" style="--sw-a: #bd93f9; --sw-b: #282a36"></span>
+              <span data-i18n="theme.dracula">吸血鬼</span>
+            </button>
+            <button type="button" class="theme-option" data-theme-value="sunset">
+              <span class="theme-swatch" style="--sw-a: #ff8a4c; --sw-b: #1c1c2b"></span>
+              <span data-i18n="theme.sunset">落日</span>
+            </button>
+            <button type="button" class="theme-option" data-theme-value="forest">
+              <span class="theme-swatch" style="--sw-a: #22c55e; --sw-b: #10231a"></span>
+              <span data-i18n="theme.forest">森林</span>
+            </button>
+          </div>
+        </details>
+
+        <button id="lang-toggle" type="button" class="btn btn-ghost btn-sm font-normal">EN</button>
+      </header>
+
+      <!-- 提示条 -->
+      <div
+        id="notice"
+        class="hidden items-center gap-2 rounded-field border bg-base-200 px-2.5 py-1.5 text-[11.5px]"
+      >
+        <span id="notice-icon" class="font-bold">!</span>
+        <span id="notice-text" class="flex-1"></span>
+        <button id="notice-close" type="button" class="px-1.5 text-[13px] text-base-content/50 transition hover:text-base-content">×</button>
+      </div>
+
+      <main class="grid min-h-0 flex-1 gap-2.5" style="grid-template-columns: 420px minmax(0, 1fr)">
+        <!-- 左：索引 + 文档 -->
+        <section class="panel flex min-h-0 flex-col gap-2 overflow-hidden p-3">
+          <div class="section" data-i18n="section.index">知识库状态</div>
+
+          <div class="index-card">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <div id="index-state" class="text-[13px] font-medium"></div>
+                <div id="index-sub" class="mt-0.5 text-[10.5px] text-base-content/55"></div>
+              </div>
+              <span id="index-dot" class="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full bg-base-content/30"></span>
+            </div>
+
+            <div id="index-progress" class="mt-2 hidden flex-col gap-1">
+              <div class="flex items-center justify-between text-[10px] text-base-content/55">
+                <span id="index-phase"></span>
+                <span id="index-percent" class="text-primary">0.0%</span>
+              </div>
+              <div class="h-[5px] w-full overflow-hidden rounded-full bg-base-300">
+                <div id="index-bar" class="h-full rounded-full bg-primary transition-all" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div id="index-hint" class="mt-2 hidden text-[10.5px] text-warning"></div>
+
+            <div id="index-warnings" class="mt-2 hidden rounded-field border border-warning/40 bg-warning/10 p-2 text-[10px] leading-relaxed text-warning"></div>
+
+            <div class="mt-2 flex flex-wrap items-center gap-1.5">
+              <button id="index-build" type="button" class="btn btn-primary btn-sm text-[11.5px]" data-i18n="index.build">更新知识库</button>
+              <button id="rebuild" type="button" class="btn btn-ghost btn-sm font-normal text-[11.5px]" data-i18n="index.rebuild">重新整理</button>
+              <button id="index-cancel" type="button" class="btn btn-error btn-sm hidden text-[11.5px]" data-i18n="index.cancel">取消</button>
+            </div>
+
+            <button id="log-toggle" type="button" class="mt-2 text-left text-[10px] text-primary" data-i18n="index.showLog">查看详情</button>
+            <div
+              id="index-log"
+              class="mt-1 hidden max-h-40 overflow-y-auto rounded-field bg-base-300/50 p-2 font-mono text-[9.5px] leading-relaxed text-base-content/55"
+            ></div>
+          </div>
+
+          <div class="mt-1 flex items-center justify-between gap-1.5">
+            <div class="section" data-i18n="section.documents">文档</div>
+            <div class="flex items-center gap-1.5">
+              <input
+                id="corpus-search"
+                class="input input-bordered input-sm w-32 text-[11px]"
+                data-i18n-placeholder="corpus.search"
+                placeholder="搜索文件…"
+              />
+              <details id="import-menu" class="dropdown dropdown-end">
+                <summary class="btn btn-ghost btn-sm gap-1 font-normal text-[11.5px]">
+                  <span aria-hidden="true">＋</span><span data-i18n="corpus.import">导入</span>
+                </summary>
+                <div class="dropdown-content z-50 mt-1 w-40 rounded-box border border-base-300 bg-base-200 p-1.5 shadow-xl">
+                  <button type="button" id="import-text" class="theme-option" data-i18n="import.text">粘贴文本</button>
+                  <button type="button" id="import-files-btn" class="theme-option" data-i18n="import.files">导入文件</button>
+                  <button type="button" id="import-dir-btn" class="theme-option" data-i18n="import.dir">导入目录</button>
+                </div>
+              </details>
+            </div>
+          </div>
+
+          <div id="corpus-meta" class="text-[10px] text-base-content/45"></div>
+          <div id="corpus-list" class="min-h-0 flex-1 overflow-y-auto rounded-field border border-base-300/60 p-1.5"></div>
+
+          <input id="import-files" type="file" multiple class="hidden" />
+          <input id="import-dir" type="file" webkitdirectory multiple class="hidden" />
+        </section>
+
+        <!-- 右：预览 -->
+        <section class="panel flex min-h-0 flex-col gap-2 overflow-hidden p-3">
+          <div class="flex items-center justify-between gap-2">
+            <div class="section shrink-0" data-i18n="section.preview">预览</div>
+            <div id="preview-path" class="truncate text-[10px] text-base-content/50"></div>
+          </div>
+          <div id="preview-body" class="min-h-0 flex-1 overflow-y-auto rounded-field bg-base-300/30 p-3"></div>
+        </section>
+      </main>
+
+      <!-- 状态栏 -->
+      <footer class="flex items-center justify-between gap-3 text-[9.5px] text-base-content/45">
+        <span id="status-left" class="truncate"></span>
+        <span id="status-right" class="truncate"></span>
+      </footer>
+    </div>
+
+    <!-- 导入文本弹窗 -->
+    <dialog id="text-modal" class="modal">
+      <div class="modal-box w-11/12 max-w-2xl bg-base-200">
+        <h3 class="text-[15px] font-semibold" data-i18n="import.title">导入文本</h3>
+        <div class="mt-3 flex flex-col gap-1.5">
+          <label class="text-[11px] text-base-content/60" data-i18n="import.name">标题</label>
+          <input
+            id="text-name"
+            class="input input-bordered input-sm text-[12.5px]"
+            data-i18n-placeholder="import.namePlaceholder"
+            placeholder="例如：项目笔记"
+          />
+          <label class="mt-2 text-[11px] text-base-content/60" data-i18n="import.content">正文</label>
+          <textarea
+            id="text-content"
+            rows="10"
+            class="textarea textarea-bordered min-h-[220px] text-[12.5px] leading-relaxed"
+            data-i18n-placeholder="import.contentPlaceholder"
+            placeholder="粘贴 Markdown 或纯文本…"
+          ></textarea>
+          <p id="text-error" class="hidden text-[11px] text-error"></p>
+        </div>
+        <div class="modal-action">
+          <form method="dialog">
+            <button type="submit" class="btn btn-ghost btn-sm font-normal" data-i18n="action.cancel">取消</button>
+          </form>
+          <button id="text-confirm" type="button" class="btn btn-primary btn-sm" data-i18n="import.confirm">导入</button>
+        </div>
+      </div>
+      <form method="dialog" class="modal-backdrop"><button>close</button></form>
+    </dialog>
+
+    <!-- 通用确认弹窗 -->
+    <dialog id="confirm-modal" class="modal">
+      <div class="modal-box w-11/12 max-w-md bg-base-200">
+        <h3 id="confirm-title" class="text-[15px] font-semibold"></h3>
+        <p id="confirm-body" class="mt-2 text-[12px] leading-relaxed text-base-content/70"></p>
+        <div class="modal-action">
+          <form method="dialog">
+            <button type="submit" class="btn btn-ghost btn-sm font-normal" data-i18n="action.cancel">取消</button>
+          </form>
+          <button id="confirm-ok" type="button" class="btn btn-primary btn-sm" data-i18n="action.confirm">确定</button>
+        </div>
+      </div>
+      <form method="dialog" class="modal-backdrop"><button>close</button></form>
+    </dialog>
+
+    <!-- 重命名弹窗 -->
+    <dialog id="rename-modal" class="modal">
+      <div class="modal-box w-11/12 max-w-md bg-base-200">
+        <h3 class="text-[15px] font-semibold" data-i18n="corpus.renameTitle">重命名</h3>
+        <label class="mt-3 block text-[11px] text-base-content/60" data-i18n="corpus.renameLabel">新文件名</label>
+        <input id="rename-input" class="input input-bordered input-sm mt-1 w-full text-[12.5px]" />
+        <p id="rename-error" class="mt-1 hidden text-[11px] text-error"></p>
+        <div class="modal-action">
+          <form method="dialog">
+            <button type="submit" class="btn btn-ghost btn-sm font-normal" data-i18n="action.cancel">取消</button>
+          </form>
+          <button id="rename-confirm" type="button" class="btn btn-primary btn-sm" data-i18n="action.confirm">确定</button>
+        </div>
+      </div>
+      <form method="dialog" class="modal-backdrop"><button>close</button></form>
+    </dialog>
+
+    <script src="/common.js"></script>
+    <script src="/library.js"></script>
+  </body>
+</html>

@@ -1,0 +1,183 @@
+//! 项目路径探测与本地配置。
+//!
+//! 配置优先从项目根目录的 `kb.toml` 读取，缺失时使用内置默认值。
+//! 为了避免引入额外的 TOML 依赖，这里实现一个够用的子集：
+//! `key = "value"`、`key = value`、`#` 注释、空行。小节标题会被忽略。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+// 端口都选在不常用、且低于 Windows 动态端口范围（49152 起）的区间，避免和
+// 本机其他开发服务或临时端口撞车。xerj 会额外占用 +1、+2。
+pub const DEFAULT_XERJ_PORT: u16 = 17610;
+pub const DEFAULT_LLM_PORT: u16 = 17620;
+pub const DEFAULT_WEB_PORT: u16 = 17600;
+pub const DEFAULT_INDEX_PREFIX: &str = "kb";
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// 项目根目录（`models.json` 所在目录）。
+    pub root: PathBuf,
+    /// 待检索的语料目录（原始文档）。
+    pub kb_dir: PathBuf,
+    /// 派生 Markdown 目录，预览与索引都以它为准。
+    pub index_dir: PathBuf,
+    /// xerj 数据目录。
+    pub data_dir: PathBuf,
+    /// GGUF 模型目录。
+    pub models_dir: PathBuf,
+    /// 日志目录。
+    pub log_dir: PathBuf,
+    /// `models.json` 路径。
+    pub registry_path: PathBuf,
+    /// xerj 可执行文件。
+    pub xerj_exe: PathBuf,
+    /// llama-server 可执行文件。
+    pub llama_server_exe: PathBuf,
+    /// xerj 查询端口（同时占用 +1、+2）。
+    pub xerj_port: u16,
+    /// llama-server 端口。
+    pub llm_port: u16,
+    /// 本地 Web 界面端口。
+    pub web_port: u16,
+    /// 索引前缀，决定索引名 `kb-*`。
+    pub index_prefix: String,
+    /// 生成线程数。
+    pub threads: usize,
+    /// 检索返回的片段数。
+    pub top_k: usize,
+    /// 单个片段送入提示词的最大字符数。
+    pub snippet_chars: usize,
+    /// 提示词里保留的历史消息条数。
+    pub history_limit: usize,
+    /// xerj facts 模型目录，空表示不传 `--facts-model-dir`。
+    pub facts_model_dir: Option<PathBuf>,
+}
+
+impl Config {
+    /// 元数据与用户状态数据库，固定放在项目根目录，避免随 `.kb-data\` 一起被删除。
+    pub fn db_path(&self) -> PathBuf {
+        self.root.join("milora.db")
+    }
+
+    pub fn xerj_base(&self) -> String {
+        format!("http://127.0.0.1:{}", self.xerj_port)
+    }
+
+    pub fn llm_base(&self) -> String {
+        format!("http://127.0.0.1:{}", self.llm_port)
+    }
+}
+
+/// 从当前目录向上查找 `models.json` 或 `kb` 目录，返回项目根目录。
+pub fn find_root() -> PathBuf {
+    let start = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    find_root_from(&start).unwrap_or(start)
+}
+
+fn find_root_from(start: &Path) -> Option<PathBuf> {
+    // 从当前目录向上找 `models.json` 或 `kb` 目录，兼容从 `app/` 或项目根启动。
+    let mut dir = Some(start);
+    while let Some(current) = dir {
+        if current.join("models.json").is_file() || current.join("kb").is_dir() {
+            return Some(current.to_path_buf());
+        }
+        dir = current.parent();
+    }
+    None
+}
+
+pub fn load(root: PathBuf) -> Config {
+    let raw = read_pairs(&root.join("kb.toml"));
+    let get = |key: &str| raw.get(key).cloned();
+
+    let path_of = |key: &str, default: &str| -> PathBuf {
+        let value = get(key).unwrap_or_else(|| default.to_string());
+        resolve(&root, &value)
+    };
+
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+
+    let data_dir = path_of("data_dir", ".kb-data");
+    let index_dir = match get("index_dir") {
+        Some(value) if !value.trim().is_empty() => resolve(&root, &value),
+        _ => data_dir.join("markdown"),
+    };
+
+    let facts_model_dir = match get("facts_model_dir") {
+        Some(value) if value.trim().is_empty() || value == "none" => None,
+        Some(value) => Some(resolve(&root, &value)),
+        None => home
+            .as_ref()
+            .map(|home| home.join(".local/share/xerj/model"))
+            .filter(|dir| dir.is_dir()),
+    };
+
+    Config {
+        kb_dir: path_of("kb_dir", "kb"),
+        index_dir,
+        data_dir,
+        models_dir: path_of("models_dir", "models"),
+        log_dir: path_of("log_dir", ".tmp"),
+        registry_path: path_of("models_json", "models.json"),
+        xerj_exe: path_of(
+            "xerj_exe",
+            &home
+                .as_ref()
+                .map(|home| home.join(".local/bin/xerj.exe").display().to_string())
+                .unwrap_or_else(|| "xerj.exe".to_string()),
+        ),
+        llama_server_exe: path_of("llama_server_exe", "tools/llama.cpp/llama-server.exe"),
+        xerj_port: number(&get, "xerj_port", DEFAULT_XERJ_PORT as usize) as u16,
+        llm_port: number(&get, "llm_port", DEFAULT_LLM_PORT as usize) as u16,
+        web_port: number(&get, "web_port", DEFAULT_WEB_PORT as usize) as u16,
+        index_prefix: get("index_prefix").unwrap_or_else(|| DEFAULT_INDEX_PREFIX.to_string()),
+        threads: number(&get, "threads", 6),
+        top_k: number(&get, "top_k", 5),
+        snippet_chars: number(&get, "snippet_chars", 800),
+        history_limit: number(&get, "history_limit", 6),
+        facts_model_dir,
+        root,
+    }
+}
+
+fn number(get: &impl Fn(&str) -> Option<String>, key: &str, default: usize) -> usize {
+    get(key)
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(default)
+}
+
+fn resolve(root: &Path, value: &str) -> PathBuf {
+    let path = PathBuf::from(value.trim());
+    if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    }
+}
+
+fn read_pairs(path: &Path) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return out;
+    };
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() || line.starts_with('[') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap_or(value);
+        out.insert(key.trim().to_string(), value.replace("\\\\", "\\"));
+    }
+    out
+}

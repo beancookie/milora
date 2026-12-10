@@ -1,0 +1,162 @@
+//! Milora：xerj 检索 + llama.cpp 生成，本地 Web 应用。
+
+mod config;
+mod control;
+mod convert;
+mod http;
+mod i18n;
+mod import;
+mod index;
+mod models;
+mod net;
+mod process;
+mod rag;
+mod state;
+mod store;
+
+use std::net::SocketAddr;
+
+use anyhow::Context;
+
+#[tokio::main]
+async fn main() {
+    if std::env::args().any(|arg| arg == "--selftest") {
+        std::process::exit(selftest());
+    }
+    if let Err(error) = run().await {
+        eprintln!("milora 启动失败：{error:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> anyhow::Result<()> {
+    let root = config::find_root();
+    let cfg = config::load(root);
+    std::fs::create_dir_all(&cfg.kb_dir).ok();
+
+    let registry = models::Registry::load(&cfg.registry_path)
+        .context("读取 models.json 失败，请确认项目根目录存在该文件")?;
+    let store = store::Store::open(&cfg.db_path());
+    if store.degraded() {
+        eprintln!("milora: 数据库不可用，本次使用内存存储（设置与对话不会保留）");
+    }
+    store.import_legacy(&cfg);
+    let shared = state::AppState::new(cfg.clone(), registry, store);
+
+    http::bootstrap(&shared);
+    http::spawn_health(shared.clone());
+    index::auto_start(shared.clone());
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], cfg.web_port));
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("绑定端口失败：{addr}"))?;
+    let url = format!("http://127.0.0.1:{}", cfg.web_port);
+    println!("Milora 知识库已启动：{url}");
+    println!("按 Ctrl+C 退出。");
+    open_browser(&url);
+
+    axum::serve(listener, http::router(shared.clone()))
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .context("HTTP 服务异常退出")?;
+
+    shared.shutdown();
+    Ok(())
+}
+
+/// 无界面自检：验证配置、路径、模型注册表与嵌入的前端资源。
+fn selftest() -> i32 {
+    let root = config::find_root();
+    let cfg = config::load(root);
+    println!("root        = {}", cfg.root.display());
+    println!("kb_dir      = {}", cfg.kb_dir.display());
+    println!("index_dir   = {}", cfg.index_dir.display());
+    println!("data_dir    = {}", cfg.data_dir.display());
+    println!("db          = {}", cfg.db_path().display());
+    println!("models_dir  = {}", cfg.models_dir.display());
+    println!("xerj_exe    = {} ({})", cfg.xerj_exe.display(), exists(cfg.xerj_exe.is_file()));
+    println!(
+        "llama_exe   = {} ({})",
+        cfg.llama_server_exe.display(),
+        exists(cfg.llama_server_exe.is_file())
+    );
+    println!("web         = http://127.0.0.1:{}", cfg.web_port);
+    println!("xerj_port   = {}", cfg.xerj_port);
+    println!("llm_port    = {}", cfg.llm_port);
+
+    let index_ok = http::has_asset("index.html");
+    let library_ok = http::has_asset("library.html");
+    let common_ok = http::has_asset("common.js");
+    let chat_ok = http::has_asset("chat.js");
+    let library_js_ok = http::has_asset("library.js");
+    let css_ok = http::has_asset("styles.css");
+    println!(
+        "web assets  = index:{} library:{} common:{} chat:{} library.js:{} css:{}",
+        exists(index_ok),
+        exists(library_ok),
+        exists(common_ok),
+        exists(chat_ok),
+        exists(library_js_ok),
+        exists(css_ok)
+    );
+
+    let mut code = 0;
+    match models::Registry::load(&cfg.registry_path) {
+        Ok(registry) => {
+            println!(
+                "registry    = {} 个模型，默认 {}",
+                registry.models.len(),
+                registry.default_id()
+            );
+            for model in &registry.models {
+                println!(
+                    "  {:<24} ctx={:<6} {}",
+                    model.id,
+                    model.ctx.unwrap_or(0),
+                    if model.installed(&cfg.models_dir) {
+                        "已安装"
+                    } else {
+                        "未下载"
+                    }
+                );
+            }
+        }
+        Err(error) => {
+            eprintln!("registry    = 读取失败：{error:#}");
+            code = 1;
+        }
+    }
+
+    if !(index_ok && library_ok && common_ok && chat_ok && library_js_ok && css_ok) {
+        eprintln!("web assets  = 缺少前端资源，先运行 npm run build");
+        code = 1;
+    }
+    code
+}
+
+fn exists(ok: bool) -> &'static str {
+    if ok { "ok" } else { "missing" }
+}
+
+/// 用默认浏览器打开界面。
+fn open_browser(url: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(url)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+}

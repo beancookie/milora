@@ -1,0 +1,43 @@
+# Milora 客户端本地配置（可选）。
+# 复制为 kb.toml 后生效；缺省的键使用内置默认值。
+# 语法只支持 `key = "value"`，`#` 之后是注释，小节标题会被忽略。
+# 相对路径都相对项目根目录（models.json 所在目录）。
+
+# --- 路径 ---
+# 待检索的语料目录（原始文档，保留不动）
+kb_dir = "kb"
+# 派生 Markdown 目录：导入/更新时自动生成，预览与索引都以它为准。
+# 留空时默认 data_dir\markdown；可随时删除，下次索引会重建。
+# index_dir = ".kb-data\\markdown"
+# xerj 数据目录（索引、状态）
+data_dir = ".kb-data"
+# GGUF 模型目录
+models_dir = "models"
+# 日志目录
+log_dir = ".tmp"
+
+# --- 可执行文件 ---
+# 留空时按默认位置查找：~/.local/bin/xerj.exe
+# xerj_exe = "C:\\Users\\you\\.local\\bin\\xerj.exe"
+llama_server_exe = "tools/llama.cpp/llama-server.exe"
+
+# --- 端口 ---
+# 都选在冷门区间（低于 Windows 动态端口 49152 起），减少和其他服务冲突。
+# xerj 会额外占用 xerj_port+1、+2。
+xerj_port = 17610
+llm_port = 17620
+# 本地 Web 界面端口（浏览器访问 http://127.0.0.1:17600）
+web_port = 17600
+
+# --- 索引与检索 ---
+index_prefix = "kb"
+top_k = 5
+snippet_chars = 800
+history_limit = 6
+
+# --- 生成 ---
+threads = 6
+
+# --- xerj facts 模型目录 ---
+# 不填时默认使用 ~/.local/share/xerj/model；填 none 表示不传 --facts-model-dir
+# facts_model_dir = "C:\\Users\\you\\.local\\share\\xerj\\model"

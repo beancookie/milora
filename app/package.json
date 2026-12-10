@@ -1,0 +1,15 @@
+{
+  "name": "milora-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Milora 知识库前端：Tailwind 构建 + rust-embed 嵌入",
+  "scripts": {
+    "build": "tailwindcss -i ./tailwind.css -o ./web/styles.css --minify",
+    "watch": "tailwindcss -i ./tailwind.css -o ./web/styles.css --watch"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "daisyui": "^5.8.3",
+    "tailwindcss": "^4.3.5"
+  }
+}
