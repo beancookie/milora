@@ -2,6 +2,8 @@
 //!
 //! HTTP 处理器开一个任务调用 [`run`]，通过频道把事件推给 SSE 响应。
 
+use std::time::Instant;
+
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -44,11 +46,18 @@ pub enum Event {
         title: String,
     },
     Sources(Vec<Value>),
+    /// 生成阶段提示：`retrieving` / `retrieved` / `generating` / `streaming`。
+    Status {
+        phase: &'static str,
+        detail: Value,
+    },
     Delta {
         content: String,
         reasoning: String,
     },
-    Done,
+    Done {
+        stats: Value,
+    },
     Error(String),
 }
 
@@ -62,10 +71,15 @@ impl Event {
             Event::Sources(hits) => SseEvent::default()
                 .event("sources")
                 .data(json!(hits).to_string()),
+            Event::Status { phase, detail } => SseEvent::default()
+                .event("status")
+                .data(json!({ "phase": phase, "detail": detail }).to_string()),
             Event::Delta { content, reasoning } => SseEvent::default()
                 .event("delta")
                 .data(json!({ "content": content, "reasoning": reasoning }).to_string()),
-            Event::Done => SseEvent::default().event("done").data("{}"),
+            Event::Done { stats } => SseEvent::default()
+                .event("done")
+                .data(json!({ "stats": stats }).to_string()),
             Event::Error(message) => SseEvent::default()
                 .event("error")
                 .data(json!({ "message": message }).to_string()),
@@ -158,6 +172,15 @@ pub async fn run(state: Shared, req: ChatRequest, tx: Sender<Event>) {
         .filter(|id| state.store.chat_exists(id))
         .map(str::to_string);
 
+    // 本轮计时：总耗时从检索前开始，检索耗时单独记录。
+    let started = Instant::now();
+    let _ = tx
+        .send(Event::Status {
+            phase: "retrieving",
+            detail: json!({}),
+        })
+        .await;
+    let search_started = Instant::now();
     let hits = match xerj::search(&cfg.xerj_base(), &cfg.index_prefix, &question, cfg.top_k).await {
         Ok(hits) => hits,
         Err(error) => {
@@ -171,6 +194,13 @@ pub async fn run(state: Shared, req: ChatRequest, tx: Sender<Event>) {
             return;
         }
     };
+    let retrieval_ms = search_started.elapsed().as_millis() as u64;
+    let _ = tx
+        .send(Event::Status {
+            phase: "retrieved",
+            detail: json!({ "hits": hits.len(), "retrieval_ms": retrieval_ms }),
+        })
+        .await;
 
     let history = existing
         .as_deref()
@@ -225,6 +255,12 @@ pub async fn run(state: Shared, req: ChatRequest, tx: Sender<Event>) {
         }
         return;
     }
+    let _ = tx
+        .send(Event::Status {
+            phase: "generating",
+            detail: json!({ "passages": hits.len() }),
+        })
+        .await;
 
     // 检索成功、即将生成回答，此时才把问题写入历史。
     state.store.append_message(&session_id, "user", &question);
@@ -264,44 +300,106 @@ pub async fn run(state: Shared, req: ChatRequest, tx: Sender<Event>) {
     };
 
     let mut answer = String::new();
+    let mut first_delta: Option<Instant> = None;
+    let mut chunk_stats: Option<llm::ChunkStats> = None;
     let mut stream = Box::pin(stream);
     while let Some(item) = stream.next().await {
         match item {
             Ok(chunk) => {
-                let finished = chunk.done;
-                answer.push_str(&chunk.content);
+                if chunk.stats.is_some() {
+                    chunk_stats = chunk.stats;
+                }
+                if !chunk.content.is_empty() {
+                    answer.push_str(&chunk.content);
+                }
                 if !chunk.content.is_empty() || !chunk.reasoning.is_empty() {
+                    if first_delta.is_none() {
+                        let at = Instant::now();
+                        first_delta = Some(at);
+                        let ttft = at.saturating_duration_since(started).as_millis() as u64;
+                        let _ = tx
+                            .send(Event::Status {
+                                phase: "streaming",
+                                detail: json!({ "ttft_ms": ttft }),
+                            })
+                            .await;
+                    }
                     let event = Event::Delta {
                         content: chunk.content,
                         reasoning: chunk.reasoning,
                     };
                     if tx.send(event).await.is_err() {
                         // 用户停止或断开连接：保留已经生成的部分回答。
-                        save_partial(&state, &session_id, &answer);
+                        save_partial(&state, &session_id, &answer, None);
                         return;
                     }
                 }
-                if finished {
-                    break;
-                }
             }
             Err(error) => {
-                save_partial(&state, &session_id, &answer);
+                save_partial(&state, &session_id, &answer, None);
                 let _ = tx.send(Event::Error(error)).await;
                 return;
             }
         }
     }
 
-    save_partial(&state, &session_id, &answer);
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let ttft_ms = first_delta.map(|at| at.saturating_duration_since(started).as_millis() as u64);
+    let stats = build_stats(retrieval_ms, elapsed_ms, ttft_ms, chunk_stats.as_ref());
+    save_partial(&state, &session_id, &answer, Some(&stats));
     state.store.prune_chats();
-    let _ = tx.send(Event::Done).await;
+    let _ = tx.send(Event::Done { stats }).await;
 }
 
-fn save_partial(state: &Shared, session_id: &str, answer: &str) {
+/// 汇总本轮的耗时、速度与 token 用量（缺失项写 `null`，前端显示 `—`）。
+fn build_stats(
+    retrieval_ms: u64,
+    elapsed_ms: u64,
+    ttft_ms: Option<u64>,
+    chunk: Option<&llm::ChunkStats>,
+) -> Value {
+    let prompt_tokens = chunk.and_then(|s| s.prompt_tokens.or(s.prompt_n));
+    let completion_tokens = chunk.and_then(|s| s.completion_tokens.or(s.predicted_n));
+    let total_tokens = chunk.and_then(|s| s.total_tokens).or_else(|| {
+        match (prompt_tokens, completion_tokens) {
+            (Some(prompt), Some(completion)) => Some(prompt + completion),
+            _ => None,
+        }
+    });
+    let gen_ms = chunk.and_then(|s| s.predicted_ms);
+    let output_tps = chunk
+        .and_then(|s| s.predicted_per_second)
+        .or_else(|| match (completion_tokens, gen_ms) {
+            (Some(completion), Some(ms)) if ms > 0.0 => Some(completion as f64 * 1000.0 / ms),
+            _ => None,
+        });
+    let prompt_tps = chunk
+        .and_then(|s| s.prompt_per_second)
+        .or_else(|| {
+            chunk.and_then(|s| match (s.prompt_n, s.prompt_ms) {
+                (Some(prompt), Some(ms)) if ms > 0.0 => Some(prompt as f64 * 1000.0 / ms),
+                _ => None,
+            })
+        });
+    json!({
+        "retrieval_ms": retrieval_ms,
+        "elapsed_ms": elapsed_ms,
+        "ttft_ms": ttft_ms,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "gen_ms": gen_ms,
+        "output_tps": output_tps,
+        "prompt_tps": prompt_tps,
+    })
+}
+
+fn save_partial(state: &Shared, session_id: &str, answer: &str, stats: Option<&Value>) {
     if answer.trim().is_empty() {
         return;
     }
-    state.store.append_message(session_id, "assistant", answer);
+    state
+        .store
+        .append_message_with_meta(session_id, "assistant", answer, stats);
     state.store.prune_chats();
 }

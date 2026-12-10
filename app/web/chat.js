@@ -16,6 +16,8 @@ const state = {
   modelSig: '',
   pollTimer: null,
   polling: false,
+  ticker: null,
+  tickerMessage: null,
 };
 
 const SIDEBAR_KEY = 'milora.sidebar';
@@ -338,9 +340,23 @@ function addAssistant() {
     `<div class="text-[9.5px] text-primary">Milora</div>
      <div class="assistant-body break-words text-[13px]"></div>
      <div class="assistant-error hidden text-[11.5px] text-error"></div>
-     <div class="assistant-cites flex flex-wrap items-center gap-1.5"></div>`;
+     <div class="assistant-cites flex flex-wrap items-center gap-1.5"></div>
+     <div class="assistant-phase hidden text-[10.5px] text-base-content/45"></div>
+     <div class="assistant-stats hidden text-[10px] text-base-content/45"></div>`;
   $('messages').appendChild(node);
-  const message = { node, text: '', reasoning: '', error: null, hits: [] };
+  const message = {
+    node,
+    text: '',
+    reasoning: '',
+    error: null,
+    hits: [],
+    stats: null,
+    phase: 'retrieving',
+    phaseDetail: {},
+    startedAt: performance.now(),
+    streamStartedAt: null,
+    ttftMs: null,
+  };
   renderAssistant(message);
   scrollChat(true);
   return message;
@@ -358,11 +374,19 @@ function renderAssistant(message) {
   } else if (message.reasoning) {
     body.innerHTML = `<span class="text-[11px] text-base-content/55">${esc(t('msg.thinking'))}${esc(oneLine(message.reasoning, 240))}</span>`;
   } else {
-    body.innerHTML = `<span class="text-[12.5px] text-base-content/55">${esc(t('msg.retrieving'))}</span>`;
+    body.innerHTML = `<span class="text-[12.5px] text-base-content/55">${esc(statusText(message))}</span>`;
   }
 
   errorEl.textContent = message.error || '';
   errorEl.classList.toggle('hidden', !message.error);
+
+  const phaseEl = message.node.querySelector('.assistant-phase');
+  if (phaseEl) {
+    const streaming =
+      message.phase === 'streaming' && !message.stats && !message.error && Boolean(message.text.trim());
+    phaseEl.textContent = streaming ? statusText(message) : '';
+    phaseEl.classList.toggle('hidden', !streaming);
+  }
 
   if (message.hits.length) {
     cites.innerHTML =
@@ -371,7 +395,103 @@ function renderAssistant(message) {
   } else {
     cites.innerHTML = '';
   }
+
+  const statsEl = message.node.querySelector('.assistant-stats');
+  if (statsEl) {
+    const line = formatStats(message.stats);
+    statsEl.textContent = line;
+    statsEl.classList.toggle('hidden', !line);
+  }
   scrollChat(false);
+}
+
+/// 当前阶段的秒数（自本轮开始）。
+function phaseSeconds(message) {
+  return Math.max(0, (performance.now() - (message.startedAt || performance.now())) / 1000);
+}
+
+function fmtSeconds(seconds) {
+  return seconds >= 10 ? `${seconds.toFixed(1)}s` : `${seconds.toFixed(2)}s`;
+}
+
+/// 粗略估算已生成 token 数（CJK≈1 token，其余约 4 字符≈1 token）。
+function estimatedTokens(text) {
+  let cjk = 0;
+  for (const ch of text) {
+    if (/[\u3400-\u9fff\uf900-\ufaff]/.test(ch)) cjk += 1;
+  }
+  const rest = Math.max(0, text.length - cjk);
+  return cjk + Math.round(rest / 4);
+}
+
+/// 生成过程中的阶段提示文本。
+function statusText(message) {
+  const detail = message.phaseDetail || {};
+  const phase = message.phase || 'retrieving';
+  if (phase === 'retrieved') {
+    return t('phase.retrieved', {
+      n: detail.hits ?? 0,
+      r: fmtSeconds((detail.retrieval_ms || 0) / 1000),
+    });
+  }
+  if (phase === 'generating') {
+    const base = t('phase.generating', { n: detail.passages ?? 0, v: fmtSeconds(phaseSeconds(message)) });
+    return phaseSeconds(message) > 12 ? `${base} · ${t('phase.slow')}` : base;
+  }
+  if (phase === 'streaming') {
+    const streamSec = Math.max(0.05, (performance.now() - (message.streamStartedAt || message.startedAt)) / 1000);
+    const rate = estimatedTokens(message.text) / streamSec;
+    return t('phase.streaming', { v: fmtSeconds((message.ttftMs || 0) / 1000), rate: rate.toFixed(1) });
+  }
+  return t('phase.retrieving', { v: fmtSeconds(phaseSeconds(message)) });
+}
+
+/// 每 200ms 刷新一次阶段秒表，直到该轮结束。
+function startTicker(message) {
+  stopTicker();
+  state.tickerMessage = message;
+  state.ticker = setInterval(() => {
+    const active = state.tickerMessage;
+    if (!active || active.stats || active.error) {
+      stopTicker();
+      return;
+    }
+    renderAssistant(active);
+  }, 200);
+}
+
+function stopTicker() {
+  if (state.ticker) {
+    clearInterval(state.ticker);
+    state.ticker = null;
+  }
+  state.tickerMessage = null;
+}
+
+/// 把一轮的统计对象格式化成一行小字；缺失项显示 `—`。
+function formatStats(stats) {
+  if (!stats) return '';
+  const parts = [];
+  const dur = (ms) => {
+    const seconds = ms / 1000;
+    return seconds >= 10 ? `${seconds.toFixed(1)}s` : `${seconds.toFixed(2)}s`;
+  };
+  const rate = (v) => (v >= 100 ? `${Math.round(v)} tok/s` : `${v.toFixed(1)} tok/s`);
+  if (Number.isFinite(stats.elapsed_ms)) parts.push(t('stats.total', { v: dur(stats.elapsed_ms) }));
+  if (Number.isFinite(stats.retrieval_ms)) parts.push(t('stats.retrieval', { v: dur(stats.retrieval_ms) }));
+  if (Number.isFinite(stats.ttft_ms)) parts.push(t('stats.ttft', { v: dur(stats.ttft_ms) }));
+  if (Number.isFinite(stats.output_tps)) parts.push(t('stats.output', { v: rate(stats.output_tps) }));
+  if (Number.isFinite(stats.prompt_tps)) parts.push(t('stats.prompt', { v: rate(stats.prompt_tps) }));
+  if (stats.total_tokens != null) {
+    parts.push(
+      t('stats.tokens', {
+        p: stats.prompt_tokens ?? '—',
+        c: stats.completion_tokens ?? '—',
+        t: stats.total_tokens,
+      }),
+    );
+  }
+  return parts.join(' · ');
 }
 
 function handleEvent(event, data, message, token) {
@@ -404,12 +524,25 @@ function handleEvent(event, data, message, token) {
     message.hits = state.sources;
     renderSources();
     renderAssistant(message);
+  } else if (event === 'status') {
+    message.phase = payload.phase || message.phase;
+    message.phaseDetail = payload.detail || {};
+    if (message.phase === 'streaming') {
+      message.streamStartedAt = performance.now();
+      message.ttftMs = message.phaseDetail.ttft_ms ?? null;
+    }
+    renderAssistant(message);
   } else if (event === 'delta') {
     message.text += payload.content || '';
     message.reasoning += payload.reasoning || '';
     renderAssistant(message);
+  } else if (event === 'done') {
+    if (payload.stats) message.stats = payload.stats;
+    stopTicker();
+    renderAssistant(message);
   } else if (event === 'error') {
     message.error = payload.message || t('msg.unknown');
+    stopTicker();
     renderAssistant(message);
   }
 }
@@ -437,6 +570,7 @@ async function submit() {
   addUser(question);
   const message = addAssistant();
   message.token = token;
+  startTicker(message);
   state.sources = [];
   state.selected = null;
   renderSources();
@@ -488,6 +622,7 @@ async function submit() {
   } finally {
     // 新建会话 / 切换历史可能已经让旧请求失效，不能用旧请求的状态覆盖新页面。
     if (token !== state.requestSeq) return;
+    stopTicker();
     state.streaming = false;
     if (state.controller === controller) state.controller = null;
     if (!message.text.trim() && !message.error) message.error = t('msg.empty');
@@ -507,6 +642,7 @@ function stop() {
 /// 让当前请求失效：即使旧请求稍后才结束，也不能再改新页面的状态。
 function abortStream() {
   state.requestSeq += 1;
+  stopTicker();
   if (state.controller) state.controller.abort();
   state.controller = null;
   state.streaming = false;
@@ -514,6 +650,7 @@ function abortStream() {
 }
 
 function resetView() {
+  stopTicker();
   state.sources = [];
   state.selected = null;
   setDrawer(false);
@@ -656,6 +793,7 @@ async function loadChat(id) {
       } else {
         const node = addAssistant();
         node.text = message.content;
+        node.stats = message.stats || null;
         renderAssistant(node);
       }
     }

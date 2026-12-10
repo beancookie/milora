@@ -9,11 +9,27 @@ pub struct ChatChunk {
     pub content: String,
     pub reasoning: String,
     pub done: bool,
+    pub stats: Option<ChunkStats>,
+}
+
+/// llama-server 流末尾返回的用量与耗时信息（不同版本字段可能缺失）。
+#[derive(Debug, Clone, Default)]
+pub struct ChunkStats {
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    /// `timings.prompt_n` / `timings.predicted_n`：预填充与生成的 token 数。
+    pub prompt_n: Option<u64>,
+    pub predicted_n: Option<u64>,
+    pub prompt_ms: Option<f64>,
+    pub predicted_ms: Option<f64>,
+    pub prompt_per_second: Option<f64>,
+    pub predicted_per_second: Option<f64>,
 }
 
 impl ChatChunk {
     pub fn is_empty(&self) -> bool {
-        self.content.is_empty() && self.reasoning.is_empty() && !self.done
+        self.content.is_empty() && self.reasoning.is_empty() && !self.done && self.stats.is_none()
     }
 }
 
@@ -210,8 +226,13 @@ fn parse_chunk(payload: &str) -> Option<ChatChunk> {
     if value.get("error").is_some() {
         return None;
     }
-    let choice = value.pointer("/choices/0")?;
-    let delta = choice.get("delta");
+    let stats = parse_stats(&value);
+    let choice = value.pointer("/choices/0");
+    // 用量帧（`choices` 为空、只有 `usage`）也要保留，否则 token 数会丢。
+    if choice.is_none() && stats.is_none() {
+        return None;
+    }
+    let delta = choice.and_then(|choice| choice.get("delta"));
     let text = |key: &str| {
         delta
             .and_then(|delta| delta.get(key))
@@ -220,7 +241,7 @@ fn parse_chunk(payload: &str) -> Option<ChatChunk> {
             .to_string()
     };
     let done = choice
-        .get("finish_reason")
+        .and_then(|choice| choice.get("finish_reason"))
         .map(|reason| !reason.is_null())
         .unwrap_or(false);
 
@@ -228,6 +249,31 @@ fn parse_chunk(payload: &str) -> Option<ChatChunk> {
         content: text("content"),
         reasoning: text("reasoning_content"),
         done,
+        stats,
+    })
+}
+
+/// 解析顶层 `usage`（OpenAI 用量）与 `timings`（llama.cpp 计时）。
+fn parse_stats(value: &Value) -> Option<ChunkStats> {
+    let usage = value.get("usage").filter(|node| !node.is_null());
+    let timings = value.get("timings").filter(|node| !node.is_null());
+    if usage.is_none() && timings.is_none() {
+        return None;
+    }
+    let u = |key: &str| usage.and_then(|node| node.get(key)).and_then(Value::as_u64);
+    let t = |key: &str| timings.and_then(|node| node.get(key));
+    let t_u = |key: &str| t(key).and_then(Value::as_u64);
+    let t_f = |key: &str| t(key).and_then(Value::as_f64);
+    Some(ChunkStats {
+        prompt_tokens: u("prompt_tokens"),
+        completion_tokens: u("completion_tokens"),
+        total_tokens: u("total_tokens"),
+        prompt_n: t_u("prompt_n"),
+        predicted_n: t_u("predicted_n"),
+        prompt_ms: t_f("prompt_ms"),
+        predicted_ms: t_f("predicted_ms"),
+        prompt_per_second: t_f("prompt_per_second"),
+        predicted_per_second: t_f("predicted_per_second"),
     })
 }
 
@@ -258,6 +304,32 @@ mod tests {
     fn marks_done_on_finish_reason() {
         let chunk = parse_chunk(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#).unwrap();
         assert!(chunk.done);
+    }
+
+    #[test]
+    fn parses_usage_only_chunk() {
+        let chunk = parse_chunk(
+            r#"{"choices":[],"usage":{"prompt_tokens":812,"completion_tokens":356,"total_tokens":1168}}"#,
+        )
+        .unwrap();
+        assert!(!chunk.is_empty());
+        let stats = chunk.stats.unwrap();
+        assert_eq!(stats.prompt_tokens, Some(812));
+        assert_eq!(stats.completion_tokens, Some(356));
+        assert_eq!(stats.total_tokens, Some(1168));
+    }
+
+    #[test]
+    fn parses_timings() {
+        let chunk = parse_chunk(
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"prompt_n":812,"prompt_ms":530.0,"prompt_per_second":1532.0,"predicted_n":356,"predicted_ms":8440.0,"predicted_per_second":42.1}}"#,
+        )
+        .unwrap();
+        assert!(chunk.done);
+        let stats = chunk.stats.unwrap();
+        assert_eq!(stats.predicted_n, Some(356));
+        assert!((stats.predicted_per_second.unwrap() - 42.1).abs() < 1e-6);
+        assert!((stats.prompt_per_second.unwrap() - 1532.0).abs() < 1e-6);
     }
 
     #[test]

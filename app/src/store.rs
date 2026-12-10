@@ -16,10 +16,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::config::Config;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const KEEP_CHATS: usize = 100;
 
 const SCHEMA: &str = r#"
@@ -73,6 +74,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
   role       TEXT NOT NULL,
   content    TEXT NOT NULL,
+  meta       TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
 
@@ -171,6 +173,9 @@ pub struct ChatMessage {
     pub role: String,
     pub content: String,
     pub created_at: u64,
+    /// 助手回答的统计（耗时 / 速度 / token），旧消息为空。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stats: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -555,16 +560,23 @@ impl Store {
             .flatten()?;
         let mut stmt = conn
             .prepare(
-                "SELECT role, content, created_at FROM chat_messages
+                "SELECT role, content, created_at, meta FROM chat_messages
                  WHERE session_id = ?1 ORDER BY id ASC",
             )
             .ok()?;
         let messages = stmt
             .query_map([id], |row| {
+                let meta: String = row.get(3)?;
+                let stats = if meta.trim().is_empty() {
+                    None
+                } else {
+                    serde_json::from_str(&meta).ok()
+                };
                 Ok(ChatMessage {
                     role: row.get(0)?,
                     content: row.get(1)?,
                     created_at: row.get::<_, i64>(2)? as u64,
+                    stats,
                 })
             })
             .ok()?
@@ -590,7 +602,18 @@ impl Store {
     }
 
     pub fn append_message(&self, session_id: &str, role: &str, content: &str) {
+        self.append_message_with_meta(session_id, role, content, None);
+    }
+
+    pub fn append_message_with_meta(
+        &self,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        meta: Option<&Value>,
+    ) {
         let now = now_ms();
+        let meta_json = meta.map(|value| value.to_string()).unwrap_or_default();
         let Ok(mut conn) = self.conn.lock().map_err(|_| ()) else {
             return;
         };
@@ -598,9 +621,9 @@ impl Store {
             return;
         };
         let _ = tx.execute(
-            "INSERT INTO chat_messages (session_id, role, content, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![session_id, role, content, now as i64],
+            "INSERT INTO chat_messages (session_id, role, content, meta, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![session_id, role, content, meta_json, now as i64],
         );
         let _ = tx.execute(
             "UPDATE chat_sessions SET updated_at = ?1 WHERE id = ?2",
@@ -663,6 +686,18 @@ fn init_conn(conn: &Connection) -> rusqlite::Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version < SCHEMA_VERSION {
         conn.execute_batch(SCHEMA)?;
+        // v3：历史库的 `chat_messages` 可能已存在但缺 `meta` 列，补一次。
+        let has_meta = {
+            let mut stmt = conn.prepare("PRAGMA table_info(chat_messages)")?;
+            let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            names.flatten().any(|name| name == "meta")
+        };
+        if !has_meta {
+            conn.execute(
+                "ALTER TABLE chat_messages ADD COLUMN meta TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
         conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     }
     Ok(())
@@ -723,9 +758,11 @@ mod tests {
         let id = store.create_chat("hello");
         assert!(store.chat_exists(&id));
         store.append_message(&id, "user", "q");
-        store.append_message(&id, "assistant", "a");
+        let stats = serde_json::json!({ "elapsed_ms": 1000, "output_tps": 42.1 });
+        store.append_message_with_meta(&id, "assistant", "a", Some(&stats));
         let chat = store.load_chat(&id).unwrap();
         assert_eq!(chat.messages.len(), 2);
+        assert_eq!(chat.messages[1].stats.as_ref().unwrap()["output_tps"], 42.1);
         assert_eq!(store.list_chats().len(), 1);
         assert_eq!(
             store.chat_history(&id, 8),
