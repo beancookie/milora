@@ -301,6 +301,55 @@
   .tree-file .corpus-name {
     @apply text-[11px] text-base-content/85;
   }
+
+  /* 知识库页：关联目录卡片 */
+  .watch-row {
+    @apply flex items-center gap-1.5 rounded-md border border-base-300/60 bg-base-100 px-2 py-1;
+  }
+  .watch-row[data-status="unavailable"] {
+    @apply border-error/50;
+  }
+  .watch-main {
+    @apply flex min-w-0 flex-1 flex-col gap-0.5;
+  }
+  .watch-label {
+    @apply flex min-w-0 items-center gap-1.5 text-[11.5px] text-base-content;
+  }
+  .watch-label svg {
+    @apply shrink-0 text-primary/70;
+  }
+  .watch-label > span {
+    @apply truncate;
+  }
+  .watch-meta {
+    @apply truncate text-[9.5px] text-base-content/45;
+  }
+  .watch-row[data-status="unavailable"] .watch-meta {
+    @apply text-error;
+  }
+  .watch-remove {
+    @apply shrink-0 rounded-field border border-base-300 bg-base-100 px-1.5 py-0.5 text-[9.5px] text-base-content/60 transition hover:border-error hover:text-error;
+  }
+  .watch-empty {
+    @apply px-2 py-1 text-[10.5px] text-base-content/45;
+  }
+
+  /* 语料列表按来源分组 */
+  .corpus-group {
+    @apply mt-2 flex items-center gap-1.5 px-1.5 pb-0.5 text-[10px] font-medium text-base-content/55;
+  }
+  .corpus-group:first-child {
+    @apply mt-0;
+  }
+  .corpus-group-icon {
+    @apply flex h-3.5 w-3.5 items-center justify-center text-primary/60;
+  }
+  .corpus-group-name {
+    @apply min-w-0 flex-1 truncate;
+  }
+  .corpus-group-count {
+    @apply shrink-0 rounded-full bg-base-300/70 px-1.5 py-0.5 text-[9px] leading-none text-base-content/50;
+  }
 }
 
 /* 对话里的 Markdown 渲染 */

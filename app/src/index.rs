@@ -48,6 +48,19 @@ pub fn start(state: Shared, rebuild: bool) -> bool {
     true
 }
 
+/// 语料变化后请求一次增量索引；索引进行中时合并为一次补跑。
+pub fn request_sync(state: Shared) {
+    // xerj 尚未就绪时先记下，等健康检查确认服务可用后再补跑。
+    if !state.inner().xerj_loaded {
+        state.inner().sync_pending = true;
+        return;
+    }
+    if start(state.clone(), false) {
+        return;
+    }
+    state.inner().sync_pending = true;
+}
+
 /// 启动后在后台检查语料指纹；和上次成功索引不一致就自动增量索引。
 ///
 /// 只做增量，不自动重建；语料为空时直接跳过。
@@ -73,7 +86,7 @@ pub fn auto_start(state: Shared) {
             }
             return;
         }
-        if crate::import::list_files(&state.cfg.kb_dir).is_empty() {
+        if crate::corpus::list_files(&state.cfg, &state.store).is_empty() {
             return;
         }
         // 是否变化交给 `run` 里的清单 diff；这里只处理首次升级和派生目录丢失。
@@ -114,7 +127,7 @@ async fn run(state: Shared, rebuild: bool, cancel: Arc<Notify>) {
     let cfg = state.cfg.clone();
     let lang = current_lang(&state);
 
-    if !cfg.kb_dir.is_dir() {
+    if !cfg.kb_dir.is_dir() && crate::corpus::roots(&cfg, &state.store).iter().all(|root| !root.path.is_dir()) {
         push_line(
             &state,
             &tr(
@@ -336,7 +349,7 @@ async fn run(state: Shared, rebuild: bool, cancel: Arc<Notify>) {
     let ok = done_ok.unwrap_or_else(|| status.map(|status| status.success()).unwrap_or(false));
     {
         let mut inner = state.inner();
-        inner.corpus_files = crate::control::count_files(&cfg.kb_dir);
+        inner.corpus_files = crate::corpus::count_files(&cfg, &state.store);
     }
 
     let outcome = if cancelled {
@@ -542,6 +555,19 @@ fn finish(state: &Shared, outcome: IndexOutcome, summary: String, fingerprint: O
             state.store.set_meta("index_fingerprint", fingerprint);
         }
         state.store.remove_meta("index_dirty");
+    }
+    // 索引期间文件又发生变化：合并成一次补跑；用户主动取消时不再自动重跑。
+    let pending = {
+        let mut inner = state.inner();
+        if outcome == IndexOutcome::Cancelled {
+            inner.sync_pending = false;
+            false
+        } else {
+            std::mem::take(&mut inner.sync_pending)
+        }
+    };
+    if pending {
+        request_sync(state.clone());
     }
 }
 

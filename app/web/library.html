@@ -122,6 +122,20 @@
           </div>
 
           <div class="mt-1 flex items-center justify-between gap-1.5">
+            <div class="section" data-i18n="section.watch">关联目录</div>
+            <details id="watch-menu" class="dropdown dropdown-end">
+              <summary class="btn btn-ghost btn-sm gap-1 font-normal text-[11.5px]">
+                <span aria-hidden="true">＋</span><span data-i18n="watch.add">关联目录</span>
+              </summary>
+              <div class="dropdown-content z-50 mt-1 w-40 rounded-box border border-base-300 bg-base-200 p-1.5 shadow-xl">
+                <button type="button" id="watch-pick-btn" class="theme-option" data-i18n="watch.pick">选择文件夹…</button>
+                <button type="button" id="watch-input-btn" class="theme-option" data-i18n="watch.inputPath">输入路径…</button>
+              </div>
+            </details>
+          </div>
+          <div id="watch-list" class="flex flex-col gap-1"></div>
+
+          <div class="mt-1 flex items-center justify-between gap-1.5">
             <div class="section" data-i18n="section.documents">文档</div>
             <div class="flex items-center gap-1.5">
               <input
@@ -226,6 +240,30 @@
             <button type="submit" class="btn btn-ghost btn-sm font-normal" data-i18n="action.cancel">取消</button>
           </form>
           <button id="rename-confirm" type="button" class="btn btn-primary btn-sm" data-i18n="action.confirm">确定</button>
+        </div>
+      </div>
+      <form method="dialog" class="modal-backdrop"><button>close</button></form>
+    </dialog>
+
+    <!-- 关联目录弹窗 -->
+    <dialog id="watch-modal" class="modal">
+      <div class="modal-box w-11/12 max-w-lg bg-base-200">
+        <h3 class="text-[15px] font-semibold" data-i18n="watch.addTitle">关联本地目录</h3>
+        <p class="mt-1 text-[11px] leading-relaxed text-base-content/55" data-i18n="watch.hint">
+          关联后，目录里的文件会自动同步到知识库；源目录只读，不会被修改。
+        </p>
+        <input
+          id="watch-path"
+          class="input input-bordered input-sm mt-3 w-full text-[12.5px]"
+          data-i18n-placeholder="watch.pathPlaceholder"
+          placeholder="例如：D:\资料\合同"
+        />
+        <p id="watch-error" class="mt-1 hidden text-[11px] text-error"></p>
+        <div class="modal-action">
+          <form method="dialog">
+            <button type="submit" class="btn btn-ghost btn-sm font-normal" data-i18n="action.cancel">取消</button>
+          </form>
+          <button id="watch-confirm" type="button" class="btn btn-primary btn-sm" data-i18n="action.confirm">确定</button>
         </div>
       </div>
       <form method="dialog" class="modal-backdrop"><button>close</button></form>

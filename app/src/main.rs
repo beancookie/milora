@@ -3,6 +3,7 @@
 mod config;
 mod control;
 mod convert;
+mod corpus;
 mod http;
 mod i18n;
 mod import;
@@ -13,6 +14,7 @@ mod process;
 mod rag;
 mod state;
 mod store;
+mod watch;
 
 use std::net::SocketAddr;
 
@@ -46,6 +48,7 @@ async fn run() -> anyhow::Result<()> {
     http::bootstrap(&shared);
     http::spawn_health(shared.clone());
     index::auto_start(shared.clone());
+    watch::restart(&shared);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], cfg.web_port));
     let listener = tokio::net::TcpListener::bind(addr)

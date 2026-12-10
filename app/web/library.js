@@ -6,6 +6,7 @@ const { $, t, esc, fmtSize, fmtTime } = KB;
 const state = {
   snap: null,
   files: [],
+  watch: [],
   query: '',
   collapsed: loadCollapsed(),
   previewPath: '',
@@ -152,6 +153,112 @@ async function loadCorpus() {
   }
 }
 
+/* ---------- 关联目录 ---------- */
+
+async function loadWatch() {
+  try {
+    const data = await KB.apiGet('/api/watch');
+    state.watch = data.dirs || [];
+  } catch {
+    state.watch = [];
+  }
+  renderWatch();
+}
+
+function renderWatch() {
+  const box = $('watch-list');
+  if (!box) return;
+  if (!state.watch.length) {
+    box.innerHTML = `<div class="watch-empty">${esc(t('watch.empty'))}</div>`;
+    return;
+  }
+  box.innerHTML = '';
+  for (const dir of state.watch) {
+    const row = document.createElement('div');
+    row.className = 'watch-row';
+    row.dataset.status = dir.status || 'ok';
+    const status = t(`watch.status.${dir.status || 'ok'}`);
+    row.innerHTML =
+      `<div class="watch-main">
+         <span class="watch-label">${ICON_LINK}<span>${esc(dir.label || dir.path)}</span></span>
+         <span class="watch-meta" title="${esc(dir.path)}">${esc(dir.path)} · ${esc(
+           t('watch.files', { n: dir.files }),
+         )} · ${esc(status)}</span>
+       </div>
+       <button type="button" class="watch-remove">${esc(t('watch.remove'))}</button>`;
+    row.querySelector('.watch-remove').addEventListener('click', () => askRemoveWatch(dir));
+    box.appendChild(row);
+  }
+}
+
+function showWatchError(message) {
+  const box = $('watch-error');
+  box.textContent = message;
+  box.classList.remove('hidden');
+}
+
+function openWatchModal() {
+  $('watch-error').classList.add('hidden');
+  $('watch-path').value = '';
+  $('watch-modal').showModal();
+  setTimeout(() => $('watch-path').focus(), 40);
+}
+
+async function submitWatch() {
+  const path = $('watch-path').value.trim();
+  if (!path) {
+    showWatchError(t('watch.pathPlaceholder'));
+    return;
+  }
+  const button = $('watch-confirm');
+  button.disabled = true;
+  try {
+    const data = await KB.apiPost('/api/watch', { path });
+    if (!data.ok) throw new Error(data.error || '');
+    $('watch-modal').close();
+    KB.showNotice(t('watch.added', { name: (data.dir && data.dir.label) || path }), false);
+    await loadWatch();
+    await loadCorpus();
+    pollState();
+  } catch (error) {
+    showWatchError(String(error.message || error));
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function browseWatch() {
+  try {
+    const data = await KB.apiPost('/api/watch/pick', {});
+    if (data.cancelled) return;
+    if (!data.ok) throw new Error(data.error || '');
+    KB.showNotice(t('watch.added', { name: (data.dir && data.dir.label) || '' }), false);
+    await loadWatch();
+    await loadCorpus();
+    pollState();
+  } catch (error) {
+    KB.flashNotice(String(error.message || error));
+  }
+}
+
+function askRemoveWatch(dir) {
+  openConfirm({
+    title: t('watch.removeTitle'),
+    body: t('watch.removeBody', { name: dir.label || dir.path }),
+    danger: true,
+    confirmText: t('watch.remove'),
+    onOk: async () => {
+      const response = await fetch(`/api/watch/${dir.id}`, { method: 'DELETE' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      KB.showNotice(t('watch.removed', { name: dir.label || dir.path }), false);
+      await loadWatch();
+      await loadCorpus();
+      pollState();
+    },
+  });
+}
+
 /* ---------- 目录树 ---------- */
 
 const COLLAPSED_KEY = 'milora.collapsed';
@@ -162,6 +269,8 @@ const ICON_FOLDER =
   '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" class="h-4 w-4" aria-hidden="true"><path d="M2.5 5.5a1 1 0 0 1 1-1h3.3l1.6 1.8h7.1a1 1 0 0 1 1 1v7.2a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1Z" stroke-linejoin="round"/></svg>';
 const ICON_FILE =
   '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" class="h-3.5 w-3.5" aria-hidden="true"><path d="M5.5 2.5h5.5l3.5 3.5v11.5h-9Z" stroke-linejoin="round"/><path d="M11 2.5V6h3.5" stroke-linejoin="round"/></svg>';
+const ICON_LINK =
+  '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" class="h-3.5 w-3.5" aria-hidden="true"><path d="M8 8.5a3 3 0 0 1 4.2 0l.8.8a3 3 0 0 1-4.2 4.2l-1-1" stroke-linecap="round"/><path d="M12 11.5a3 3 0 0 1-4.2 0l-.8-.8a3 3 0 0 1 4.2-4.2l1 1" stroke-linecap="round"/></svg>';
 
 function loadCollapsed() {
   const server = KB.getCollapsed();
@@ -182,15 +291,15 @@ function saveCollapsed() {
   KB.setCollapsed([...state.collapsed]);
 }
 
-/** 把扁平的文件路径构建成目录树。 */
-function buildTree(files) {
+/** 把扁平的文件路径构建成目录树；`keyPrefix` 区分不同来源，避免折叠状态串台。 */
+function buildTree(files, keyPrefix = '') {
   const root = { name: '', path: '', folders: new Map(), files: [] };
   for (const file of files) {
-    const parts = file.path.split('\\').filter(Boolean);
+    const parts = String(file.display || file.path).split(/[\\/]/).filter(Boolean);
     let node = root;
     for (let i = 0; i < parts.length - 1; i += 1) {
       const name = parts[i];
-      const path = parts.slice(0, i + 1).join('\\');
+      const path = `${keyPrefix}${parts.slice(0, i + 1).join('/')}`;
       if (!node.folders.has(name)) {
         node.folders.set(name, { name, path, folders: new Map(), files: [] });
       }
@@ -215,6 +324,25 @@ function collectFolders(node, out = []) {
   return out;
 }
 
+/** 按来源（本地 / 各关联目录）分组。 */
+function groupFiles(files) {
+  const groups = new Map();
+  for (const file of files) {
+    const id = Number(file.link_id || 0);
+    if (!groups.has(id)) {
+      const dir = state.watch.find((item) => Number(item.id) === id);
+      groups.set(id, {
+        key: String(id),
+        linked: id !== 0,
+        label: id === 0 ? t('watch.local') : (dir && dir.label) || t('watch.linked'),
+        files: [],
+      });
+    }
+    groups.get(id).files.push(file);
+  }
+  return [...groups.values()].sort((a, b) => (a.linked ? 1 : 0) - (b.linked ? 1 : 0) || Number(a.key) - Number(b.key));
+}
+
 function renderCorpus() {
   const list = $('corpus-list');
   const query = state.query.trim().toLowerCase();
@@ -231,30 +359,45 @@ function renderCorpus() {
 
   // 搜索时用扁平结果，直接显示完整路径。
   if (query) {
-    const matches = state.files.filter((file) => file.path.toLowerCase().includes(query));
+    const matches = state.files.filter((file) =>
+      String(file.display || file.path).toLowerCase().includes(query),
+    );
     if (!matches.length) {
       list.innerHTML = `<div class="p-3 text-[11px] text-base-content/50">${esc(t('corpus.none'))}</div>`;
       return;
     }
     list.innerHTML = '';
-    for (const file of matches) list.appendChild(fileRow(file, file.path, false));
+    for (const file of matches) list.appendChild(fileRow(file, file.display, false));
     return;
   }
 
-  const tree = buildTree(state.files);
+  const groups = groupFiles(state.files);
+  const prefixOf = (group) => (group.linked ? `${group.key}:` : '');
+  list.innerHTML = '';
   // 首次打开（没有本地偏好）默认全部折叠；这里不落盘，等用户真正改过再保存。
   if (state.collapsed === null) {
-    state.collapsed = new Set(collectFolders(tree));
+    const all = [];
+    for (const group of groups) collectFolders(buildTree(group.files, prefixOf(group)), all);
+    state.collapsed = new Set(all);
   }
-  list.innerHTML = '';
-  renderTree(list, tree);
+
+  for (const group of groups) {
+    const header = document.createElement('div');
+    header.className = 'corpus-group';
+    header.innerHTML =
+      `<span class="corpus-group-icon">${group.linked ? ICON_LINK : ICON_FOLDER}</span>` +
+      `<span class="corpus-group-name">${esc(group.label)}</span>` +
+      `<span class="corpus-group-count">${group.files.length}</span>`;
+    list.appendChild(header);
+    renderTree(list, buildTree(group.files, prefixOf(group)), group.linked);
+  }
 }
 
-function renderTree(container, node) {
+function renderTree(container, node, readonly = false) {
   const folders = [...node.folders.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
   const files = node.files
     .slice()
-    .sort((a, b) => a.path.localeCompare(b.path, 'zh-CN'));
+    .sort((a, b) => String(a.display || a.path).localeCompare(String(b.display || b.path), 'zh-CN'));
 
   for (const folder of folders) {
     const open = !state.collapsed.has(folder.path);
@@ -266,13 +409,16 @@ function renderTree(container, node) {
     row.dataset.open = String(open);
     row.setAttribute('aria-expanded', String(open));
     row.tabIndex = 0;
-    row.title = folder.path;
+    row.title = folder.name;
+    const deleteButtonHtml = readonly
+      ? ''
+      : `<button type="button" class="tree-folder-action" data-act="delete" title="${esc(t('corpus.delete'))}">${esc(t('corpus.delete'))}</button>`;
     row.innerHTML =
       `<span class="tree-chevron">${ICON_CHEVRON}</span>` +
       `<span class="tree-folder-icon">${ICON_FOLDER}</span>` +
       `<span class="tree-name">${esc(folder.name)}</span>` +
       `<span class="tree-count">${countFiles(folder)}</span>` +
-      `<button type="button" class="tree-folder-action" data-act="delete" title="${esc(t('corpus.delete'))}">${esc(t('corpus.delete'))}</button>`;
+      deleteButtonHtml;
 
     const toggle = () => {
       if (state.collapsed.has(folder.path)) state.collapsed.delete(folder.path);
@@ -287,25 +433,27 @@ function renderTree(container, node) {
         toggle();
       }
     });
-    const deleteButton = row.querySelector('.tree-folder-action');
-    deleteButton.addEventListener('click', (event) => {
-      event.stopPropagation();
-      askDelete(folder.path, true, countFiles(folder));
-    });
-    deleteButton.addEventListener('keydown', (event) => event.stopPropagation());
+    if (!readonly) {
+      const deleteButton = row.querySelector('.tree-folder-action');
+      deleteButton.addEventListener('click', (event) => {
+        event.stopPropagation();
+        askDelete(folder.path, true, countFiles(folder));
+      });
+      deleteButton.addEventListener('keydown', (event) => event.stopPropagation());
+    }
     wrap.appendChild(row);
 
     if (open) {
       const children = document.createElement('div');
       children.className = 'tree-children';
-      renderTree(children, folder);
+      renderTree(children, folder, readonly);
       wrap.appendChild(children);
     }
     container.appendChild(wrap);
   }
 
   for (const file of files) {
-    const label = file.path.split('\\').pop() || file.path;
+    const label = String(file.display || file.path).split(/[\\/]/).pop() || file.path;
     container.appendChild(fileRow(file, label, true));
   }
 }
@@ -317,17 +465,26 @@ function fileRow(file, label, tree) {
   row.title = file.path;
   const pending = pendingFile(file);
   const icon = tree ? `<span class="tree-file-icon">${ICON_FILE}</span>` : '';
+  const readonlyBadge = file.readonly
+    ? ` · <span class="text-base-content/40">${esc(t('watch.readonly'))}</span>`
+    : '';
+  const renameAction = file.readonly
+    ? ''
+    : `<button type="button" class="corpus-action" data-act="rename">${esc(t('corpus.rename'))}</button>`;
+  const deleteAction = file.readonly
+    ? ''
+    : `<button type="button" class="corpus-action danger" data-act="delete">${esc(t('corpus.delete'))}</button>`;
   row.innerHTML =
     `<button type="button" class="corpus-main">
        <span class="corpus-title">${icon}<span class="corpus-name">${esc(label)}</span></span>
        <span class="corpus-meta">${fmtSize(file.size)} · ${fmtTime(file.modified)}${
          pending ? ` · <span class="text-warning">${esc(t('corpus.pending'))}</span>` : ''
-       }</span>
+       }${readonlyBadge}</span>
      </button>
      <div class="corpus-actions">
        <button type="button" class="corpus-action" data-act="open">${esc(t('corpus.open'))}</button>
-       <button type="button" class="corpus-action" data-act="rename">${esc(t('corpus.rename'))}</button>
-       <button type="button" class="corpus-action danger" data-act="delete">${esc(t('corpus.delete'))}</button>
+       ${renameAction}
+       ${deleteAction}
      </div>`;
   row.querySelector('.corpus-main').addEventListener('click', () => loadPreview(file.path));
   for (const button of row.querySelectorAll('.corpus-action')) {
@@ -433,7 +590,8 @@ function askDelete(path, isFolder = false, count = 0) {
       const preview = state.previewPath;
       if (
         preview &&
-        (preview === path || (isFolder && preview.startsWith(`${path}\\`)))
+        (preview === path ||
+          (isFolder && (preview.startsWith(`${path}/`) || preview.startsWith(`${path}\\`))))
       ) {
         state.previewPath = '';
         state.preview = null;
@@ -449,7 +607,7 @@ function askDelete(path, isFolder = false, count = 0) {
 
 function openRename(path) {
   state.renamePath = path;
-  $('rename-input').value = path.split('\\').pop();
+  $('rename-input').value = path.split(/[\\/]/).pop();
   $('rename-error').classList.add('hidden');
   $('rename-modal').showModal();
   setTimeout(() => {
@@ -648,6 +806,7 @@ KB.init();
 KB.setRefresh(() => {
   state.collapsed = loadCollapsed();
   renderIndex();
+  renderWatch();
   renderCorpus();
   renderPreview();
 });
@@ -655,6 +814,22 @@ KB.setRefresh(() => {
 $('corpus-search').addEventListener('input', (event) => {
   state.query = event.target.value;
   renderCorpus();
+});
+
+$('watch-pick-btn').addEventListener('click', () => {
+  $('watch-menu').open = false;
+  browseWatch();
+});
+$('watch-input-btn').addEventListener('click', () => {
+  $('watch-menu').open = false;
+  openWatchModal();
+});
+$('watch-confirm').addEventListener('click', submitWatch);
+$('watch-path').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    submitWatch();
+  }
 });
 
 $('log-toggle').addEventListener('click', () => {
@@ -733,7 +908,15 @@ $('rename-confirm').addEventListener('click', async () => {
   }
 });
 
-renderPreview();
-loadCorpus();
-pollState();
-setInterval(pollState, 1000);
+async function boot() {
+  // 先拿到关联目录，语料分组才能显示正确的目录名。
+  await loadWatch();
+  renderPreview();
+  await loadCorpus();
+  pollState();
+  setInterval(pollState, 1000);
+  // 关联目录状态（同步中 / 不可用）单独低频刷新，避免每秒重建列表。
+  setInterval(loadWatch, 5000);
+}
+
+boot();

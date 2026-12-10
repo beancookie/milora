@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::control;
+use crate::i18n::tr;
 use crate::import;
 use crate::index;
 use crate::rag::chat::{self, ChatRequest};
@@ -83,12 +84,12 @@ pub async fn post_index_cancel(State(shared): State<Shared>) -> Json<Value> {
 }
 
 pub async fn get_corpus(State(shared): State<Shared>) -> Json<Value> {
-    let files = import::list_files(&shared.cfg.kb_dir);
+    let files = crate::corpus::list_files(&shared.cfg, &shared.store);
     Json(json!({ "ok": true, "files": files }))
 }
 
 pub async fn get_corpus_scan(State(shared): State<Shared>) -> Json<Value> {
-    let scan = import::scan(&shared.cfg.kb_dir);
+    let scan = crate::corpus::scan(&shared.cfg, &shared.store);
     Json(json!({ "ok": true, "scan": scan }))
 }
 
@@ -113,7 +114,7 @@ pub async fn post_corpus_delete(
         Ok(deleted) => {
             {
                 let mut inner = shared.inner();
-                inner.corpus_files = control::count_files(&shared.cfg.kb_dir);
+                inner.corpus_files = crate::corpus::count_files(&shared.cfg, &shared.store);
             }
             Json(json!({
                 "ok": true,
@@ -157,10 +158,9 @@ pub async fn get_corpus_raw(
     State(shared): State<Shared>,
     Query(query): Query<FileQuery>,
 ) -> Response {
-    let Some(rel) = import::sanitize_rel(&query.path) else {
+    let Some((_, target)) = crate::corpus::resolve(&shared.cfg, &shared.store, &query.path) else {
         return (StatusCode::BAD_REQUEST, "Bad path").into_response();
     };
-    let target = shared.cfg.kb_dir.join(&rel);
     if !target.is_file() {
         return (StatusCode::NOT_FOUND, "Not found").into_response();
     }
@@ -224,12 +224,10 @@ pub async fn post_open(
     State(shared): State<Shared>,
     Json(request): Json<OpenRequest>,
 ) -> Json<Value> {
-    let target = shared.cfg.root.join(&request.path);
-    let target = if target.is_file() {
-        target
-    } else {
-        shared.cfg.kb_dir.clone()
-    };
+    let target = crate::corpus::resolve(&shared.cfg, &shared.store, &request.path)
+        .map(|(_, path)| path)
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| shared.cfg.kb_dir.clone());
     control::open_path(&target);
     Json(json!({ "ok": true }))
 }
@@ -342,6 +340,144 @@ pub async fn delete_chat(
     AxumPath(id): AxumPath<String>,
 ) -> Json<Value> {
     shared.store.delete_chat(&id);
+    Json(json!({ "ok": true }))
+}
+
+/* ---------- 关联目录 ---------- */
+
+#[derive(Deserialize)]
+pub struct WatchRequest {
+    pub path: String,
+}
+
+fn watch_payload(shared: &Shared) -> Value {
+    let (running, finished_at) = {
+        let inner = shared.inner();
+        (inner.index.running, inner.index.finished_at)
+    };
+    let dirs: Vec<Value> = shared
+        .store
+        .watch_dirs()
+        .into_iter()
+        .map(|dir| {
+            let path = std::path::PathBuf::from(&dir.path);
+            let available = path.is_dir();
+            let files = if available {
+                crate::corpus::list_from(&[crate::corpus::Root {
+                    id: dir.id,
+                    path,
+                }])
+                .len()
+            } else {
+                0
+            };
+            let status = if !available {
+                "unavailable"
+            } else if running {
+                "syncing"
+            } else {
+                "ok"
+            };
+            json!({
+                "id": dir.id,
+                "path": dir.path,
+                "label": dir.label,
+                "enabled": dir.enabled,
+                "available": available,
+                "files": files,
+                "status": status,
+                "last_sync": finished_at,
+            })
+        })
+        .collect();
+    json!({ "ok": true, "dirs": dirs })
+}
+
+pub async fn get_watch(State(shared): State<Shared>) -> Json<Value> {
+    Json(watch_payload(&shared))
+}
+
+fn add_watch(shared: &Shared, raw: &str) -> Value {
+    let lang = shared.inner().lang;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return json!({ "ok": false, "error": tr(lang, "请选择目录", "Choose a folder") });
+    }
+    let path = crate::corpus::normalize_dir(std::path::Path::new(raw));
+    if !path.is_dir() {
+        return json!({
+            "ok": false,
+            "error": tr(lang, "目录不存在或不可访问", "The folder does not exist or is not accessible"),
+        });
+    }
+    if crate::corpus::overlaps(&path, &shared.cfg.kb_dir) {
+        return json!({
+            "ok": false,
+            "error": tr(lang, "该目录与本地知识库重叠，请选择其他目录", "This folder overlaps the local knowledge base; choose another one"),
+        });
+    }
+    for dir in shared.store.watch_dirs() {
+        if crate::corpus::overlaps(&path, std::path::Path::new(&dir.path)) {
+            return json!({
+                "ok": false,
+                "error": tr(lang, "该目录已关联，或与已关联目录重叠", "This folder is already linked, or overlaps a linked folder"),
+            });
+        }
+    }
+    let text = path.display().to_string();
+    let label = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.to_string())
+        .unwrap_or_else(|| text.clone());
+    match shared.store.add_watch_dir(&text, &label) {
+        Ok(dir) => {
+            crate::watch::restart(shared);
+            crate::index::request_sync(shared.clone());
+            json!({ "ok": true, "dir": dir })
+        }
+        Err(error) => json!({ "ok": false, "error": error.to_string() }),
+    }
+}
+
+pub async fn post_watch(
+    State(shared): State<Shared>,
+    Json(request): Json<WatchRequest>,
+) -> Json<Value> {
+    Json(add_watch(&shared, &request.path))
+}
+
+/// 弹出系统文件夹选择器；取消时返回 `cancelled`。
+pub async fn post_watch_pick(State(shared): State<Shared>) -> Json<Value> {
+    let picked = tokio::task::spawn_blocking(|| rfd::FileDialog::new().pick_folder())
+        .await
+        .ok()
+        .flatten();
+    match picked {
+        Some(path) => Json(add_watch(&shared, &path.display().to_string())),
+        None => Json(json!({ "ok": true, "cancelled": true })),
+    }
+}
+
+pub async fn delete_watch(
+    State(shared): State<Shared>,
+    AxumPath(id): AxumPath<i64>,
+) -> Json<Value> {
+    let removed = shared.store.remove_watch_dir(id);
+    if removed {
+        crate::convert::remove_linked_derived(&shared.cfg, id);
+        {
+            let mut inner = shared.inner();
+            inner.corpus_files = crate::corpus::count_files(&shared.cfg, &shared.store);
+        }
+        crate::watch::restart(&shared);
+        crate::index::request_sync(shared.clone());
+    }
+    Json(json!({ "ok": true, "removed": removed }))
+}
+
+pub async fn post_watch_sync(State(shared): State<Shared>) -> Json<Value> {
+    crate::index::request_sync(shared.clone());
     Json(json!({ "ok": true }))
 }
 

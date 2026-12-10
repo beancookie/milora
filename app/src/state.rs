@@ -159,6 +159,8 @@ pub struct Inner {
     pub llama_ok: bool,
     pub llama_ctx: Option<u64>,
     pub xerj_loaded: bool,
+    /// 索引进行中又有文件变化：结束后补跑一次增量索引。
+    pub sync_pending: bool,
     /// 界面语言，由前端通过 `POST /api/lang` 同步。
     pub lang: Lang,
 }
@@ -168,6 +170,8 @@ pub struct AppState {
     pub registry: Registry,
     pub store: Arc<Store>,
     inner: Mutex<Inner>,
+    /// 文件系统监听器；新增/移除关联目录时重建。
+    watcher: Mutex<Option<notify::RecommendedWatcher>>,
 }
 
 /// 跨处理器共享的句柄。
@@ -222,12 +226,20 @@ impl AppState {
             registry,
             store: Arc::new(store),
             inner: Mutex::new(inner),
+            watcher: Mutex::new(None),
         })
     }
 
     /// 取锁；被毒化时也能继续使用。
     pub fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 文件系统监听器句柄。
+    pub fn watcher(&self) -> MutexGuard<'_, Option<notify::RecommendedWatcher>> {
+        self.watcher
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }

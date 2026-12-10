@@ -112,6 +112,15 @@ pub fn is_ready(store: &Store) -> bool {
     store.meta("convert_version").as_deref() == Some(READY_VERSION)
 }
 
+/// 移除某个关联目录的派生 Markdown（含空目录）；源目录不受影响。
+pub fn remove_linked_derived(cfg: &Config, id: i64) {
+    let dir = cfg
+        .index_dir
+        .join(crate::corpus::LINKED)
+        .join(id.to_string());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// 清理派生目录与转换状态，准备全量重建；不动设置和聊天记录。
 pub fn reset(cfg: &Config, store: &Store) {
     // 防御性检查：绝不删除原始语料目录。
@@ -125,7 +134,10 @@ pub fn reset(cfg: &Config, store: &Store) {
 /// 增量同步：只转换新增/变化的文件，清理原文件已删除的记录。
 pub fn sync(cfg: &Config, store: &Store) -> std::io::Result<Summary> {
     std::fs::create_dir_all(&cfg.index_dir)?;
-    let files = crate::import::list_files(&cfg.kb_dir);
+    let roots = crate::corpus::roots(cfg, store);
+    // 暂时不可用的关联目录（拔盘、断网）保留已有索引，不能当成「文件已删除」。
+    let unavailable = crate::corpus::unavailable_prefixes(cfg, store);
+    let files = crate::corpus::list_from(&roots);
     let mut existing = store.documents();
     let mut summary = Summary {
         fingerprint: fingerprint(&files),
@@ -152,7 +164,7 @@ pub fn sync(cfg: &Config, store: &Store) -> std::io::Result<Summary> {
             }
         }
 
-        match convert_file(&cfg.kb_dir, rel, &dest) {
+        match convert_file(&file.absolute, &dest) {
             Ok(()) => {
                 upserts.push(DocRow::ok(&file.path, file.size, file.modified));
                 summary.ok += 1;
@@ -175,11 +187,22 @@ pub fn sync(cfg: &Config, store: &Store) -> std::io::Result<Summary> {
         }
     }
 
-    let deletes: Vec<String> = existing.keys().cloned().collect();
+    // 目录不可用时保留其派生文件；其余消失的文件才真正删除。
+    let mut keep = seen.clone();
+    for path in existing.keys() {
+        if unavailable.iter().any(|prefix| path.starts_with(prefix)) {
+            keep.insert(path.clone());
+        }
+    }
+    let deletes: Vec<String> = existing
+        .keys()
+        .filter(|path| !unavailable.iter().any(|prefix| path.starts_with(prefix)))
+        .cloned()
+        .collect();
     summary.removed = deletes.len();
     // 有文件从语料中消失时，顺带清理预览按需生成、没有登记到清单的派生文件。
     if !deletes.is_empty() {
-        cleanup_derived(cfg, &seen);
+        cleanup_derived(cfg, &keep);
     }
     store
         .apply_documents(&upserts, &deletes)
@@ -189,7 +212,7 @@ pub fn sync(cfg: &Config, store: &Store) -> std::io::Result<Summary> {
 }
 
 /// 原始语料指纹：路径 + 大小 + 修改时间，排序后哈希。
-pub fn fingerprint(files: &[crate::import::CorpusFile]) -> String {
+pub fn fingerprint(files: &[crate::corpus::CorpusFile]) -> String {
     use std::hash::{Hash, Hasher};
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -248,10 +271,9 @@ fn cleanup_derived(cfg: &Config, seen: &HashSet<String>) -> usize {
     removed
 }
 
-fn convert_file(kb_dir: &Path, rel: &Path, dest: &Path) -> Result<(), ConvertError> {
-    let source = kb_dir.join(rel);
-    let bytes = std::fs::read(&source).map_err(|_| ConvertError::Io)?;
-    let ext = rel
+fn convert_file(source: &Path, dest: &Path) -> Result<(), ConvertError> {
+    let bytes = std::fs::read(source).map_err(|_| ConvertError::Io)?;
+    let ext = source
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("")

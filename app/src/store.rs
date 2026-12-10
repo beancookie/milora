@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const KEEP_CHATS: usize = 100;
 
 const SCHEMA: &str = r#"
@@ -51,6 +51,14 @@ CREATE TABLE IF NOT EXISTS index_runs (
 CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS watch_dirs (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  path       TEXT NOT NULL UNIQUE,
+  label      TEXT NOT NULL,
+  enabled    INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS chat_sessions (
@@ -138,6 +146,16 @@ pub struct Prefs {
     pub lang: Option<String>,
     /// `None` 表示用户还没保存过折叠状态。
     pub collapsed: Option<Vec<String>>,
+}
+
+/// 用户关联的外部目录。
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchDir {
+    pub id: i64,
+    pub path: String,
+    pub label: String,
+    pub enabled: bool,
+    pub created_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -434,6 +452,61 @@ impl Store {
             lang: self.setting("ui.lang"),
             collapsed,
         }
+    }
+
+    /* ---------- watch_dirs ---------- */
+
+    pub fn watch_dirs(&self) -> Vec<WatchDir> {
+        let conn = self.lock();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, path, label, enabled, created_at FROM watch_dirs ORDER BY id ASC",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], |row| {
+            Ok(WatchDir {
+                id: row.get(0)?,
+                path: row.get(1)?,
+                label: row.get(2)?,
+                enabled: row.get::<_, i64>(3)? != 0,
+                created_at: row.get::<_, i64>(4)? as u64,
+            })
+        });
+        rows.map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    pub fn watch_dir_path(&self, id: i64) -> Option<String> {
+        self.lock()
+            .query_row("SELECT path FROM watch_dirs WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// 新增关联目录；`path` 由调用方规范化并保证唯一。
+    pub fn add_watch_dir(&self, path: &str, label: &str) -> rusqlite::Result<WatchDir> {
+        let created_at = now_ms();
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO watch_dirs (path, label, enabled, created_at) VALUES (?1, ?2, 1, ?3)",
+            params![path, label, created_at as i64],
+        )?;
+        Ok(WatchDir {
+            id: conn.last_insert_rowid(),
+            path: path.to_string(),
+            label: label.to_string(),
+            enabled: true,
+            created_at,
+        })
+    }
+
+    pub fn remove_watch_dir(&self, id: i64) -> bool {
+        self.lock()
+            .execute("DELETE FROM watch_dirs WHERE id = ?1", [id])
+            .map(|count| count > 0)
+            .unwrap_or(false)
     }
 
     /* ---------- chats ---------- */

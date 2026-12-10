@@ -14,8 +14,6 @@ use crate::i18n::{Lang, tr};
 
 /// 单次请求允许的最大字节数（64 MB）。
 pub const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024;
-/// 超过这个大小的文件在索引前给出提示。
-pub const LARGE_FILE_BYTES: u64 = 5 * 1024 * 1024;
 /// 预览最多渲染的 Markdown 字符数。
 const MAX_PREVIEW_CHARS: usize = 400_000;
 /// 路径最大段数与总长度，避免超出 Windows 路径限制。
@@ -45,23 +43,6 @@ pub struct Saved {
     pub rel: String,
     /// 是否因为重名被自动改名。
     pub renamed: bool,
-}
-
-/// 语料文件列表项。
-#[derive(Debug, Clone, Serialize)]
-pub struct CorpusFile {
-    pub path: String,
-    pub size: u64,
-    pub modified: u64,
-    pub ext: String,
-}
-
-/// 语料预检结果。
-#[derive(Debug, Clone, Serialize)]
-pub struct CorpusScan {
-    pub files: usize,
-    pub total_bytes: u64,
-    pub large: Vec<CorpusFile>,
 }
 
 /// 删除结果。
@@ -97,6 +78,7 @@ pub enum ImportError {
     TooLarge,
     NotFound,
     Exists,
+    ReadOnly,
     Io(String),
 }
 
@@ -132,6 +114,11 @@ impl ImportError {
             ),
             Self::NotFound => tr(lang, "文件不存在", "File not found"),
             Self::Exists => tr(lang, "目标文件已存在", "The target file already exists"),
+            Self::ReadOnly => tr(
+                lang,
+                "关联目录里的文件是只读的，请到源目录操作",
+                "Files in linked folders are read-only; edit them in the source folder",
+            ),
             Self::Io(error) => tr(
                 lang,
                 format!("写入文件失败：{error}"),
@@ -196,42 +183,6 @@ pub fn save_file(kb_dir: &Path, relative: &str, bytes: &[u8]) -> Result<Saved, I
     })
 }
 
-/// 递归列出 `kb` 下的文件。
-pub fn list_files(kb_dir: &Path) -> Vec<CorpusFile> {
-    let mut files = Vec::new();
-    collect_files(kb_dir, kb_dir, &mut files);
-    files.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
-    files
-}
-
-fn collect_files(base: &Path, dir: &Path, out: &mut Vec<CorpusFile>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let path = entry.path();
-        if file_type.is_dir() {
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            collect_files(base, &path, out);
-        } else if file_type.is_file() {
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
-            out.push(CorpusFile {
-                path: rel_to_kb(base, &path),
-                size: metadata.len(),
-                modified: modified_ms(&metadata),
-                ext: extension(&path),
-            });
-        }
-    }
-}
-
 fn modified_ms(metadata: &std::fs::Metadata) -> u64 {
     metadata
         .modified()
@@ -241,28 +192,15 @@ fn modified_ms(metadata: &std::fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-/// 预检语料：文件数、总大小、超大文件。
-pub fn scan(kb_dir: &Path) -> CorpusScan {
-    let files = list_files(kb_dir);
-    let total_bytes = files.iter().map(|file| file.size).sum();
-    let large = files
-        .iter()
-        .filter(|file| file.size >= LARGE_FILE_BYTES)
-        .cloned()
-        .collect();
-    CorpusScan {
-        files: files.len(),
-        total_bytes,
-        large,
-    }
-}
-
 /// 把文件或文件夹移到回收目录（`kb` 之外，避免被再次索引）。
 pub fn delete_file(
     kb_dir: &Path,
     trash_dir: &Path,
     relative: &str,
 ) -> Result<Deleted, ImportError> {
+    if is_linked(relative) {
+        return Err(ImportError::ReadOnly);
+    }
     let rel = sanitize_rel(relative).ok_or(ImportError::BadPath)?;
     let target = kb_dir.join(&rel);
     let metadata = std::fs::symlink_metadata(&target).map_err(|_| ImportError::NotFound)?;
@@ -286,6 +224,9 @@ pub fn delete_file(
 
 /// 在同一目录下重命名文件。
 pub fn rename_file(kb_dir: &Path, relative: &str, new_name: &str) -> Result<Saved, ImportError> {
+    if is_linked(relative) {
+        return Err(ImportError::ReadOnly);
+    }
     let rel = sanitize_rel(relative).ok_or(ImportError::BadPath)?;
     let source = kb_dir.join(&rel);
     if !source.is_file() {
@@ -313,9 +254,9 @@ pub fn preview_file(
     store: &crate::store::Store,
     relative: &str,
 ) -> Result<FilePreview, ImportError> {
-    let kb_dir = &cfg.kb_dir;
-    let rel = sanitize_rel(relative).ok_or(ImportError::BadPath)?;
-    let target = kb_dir.join(&rel);
+    // 虚拟路径可能是本地 `kb\`，也可能是关联目录 `_linked_/<id>/...`。
+    let (virtual_path, target) =
+        crate::corpus::resolve(cfg, store, relative).ok_or(ImportError::BadPath)?;
     let metadata = std::fs::metadata(&target).map_err(|_| ImportError::NotFound)?;
     if !metadata.is_file() {
         return Err(ImportError::NotFound);
@@ -323,7 +264,7 @@ pub fn preview_file(
     let ext = extension(&target);
     let size = metadata.len();
     let modified = modified_ms(&metadata);
-    let path = rel_to_kb(kb_dir, &target);
+    let path = virtual_path;
 
     if is_image(&ext) {
         return Ok(FilePreview {
@@ -337,7 +278,7 @@ pub fn preview_file(
         });
     }
 
-    let derived = crate::convert::derived_path(&cfg.index_dir, &rel);
+    let derived = crate::convert::derived_path(&cfg.index_dir, Path::new(&path));
     match crate::convert::ensure_text(store, &path, &target, &derived, &ext) {
         Ok(markdown) => {
             let (html, truncated) = render_markdown(&markdown);
@@ -476,6 +417,12 @@ fn extension(path: &Path) -> String {
         .and_then(|ext| ext.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
+}
+
+/// 关联目录里的虚拟路径（`_linked_/<id>/...`）在应用内只读。
+fn is_linked(relative: &str) -> bool {
+    let normalized = relative.replace('\\', "/");
+    normalized.starts_with(&format!("{}/", crate::corpus::LINKED))
 }
 
 fn is_blocked(path: &Path) -> bool {

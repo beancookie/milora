@@ -8,7 +8,7 @@ use axum::body::Body;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use rust_embed::RustEmbed;
 
@@ -47,6 +47,10 @@ pub fn router(state: Shared) -> Router {
         .route("/api/corpus/raw", get(api::get_corpus_raw))
         .route("/api/corpus/delete", post(api::post_corpus_delete))
         .route("/api/corpus/rename", post(api::post_corpus_rename))
+        .route("/api/watch", get(api::get_watch).post(api::post_watch))
+        .route("/api/watch/{id}", delete(api::delete_watch))
+        .route("/api/watch/pick", post(api::post_watch_pick))
+        .route("/api/watch/sync", post(api::post_watch_sync))
         .route("/library", get(library_page))
         .route(
             "/api/import/text",
@@ -114,7 +118,7 @@ pub fn bootstrap(state: &Shared) {
     inner.adopted_llama = adopted_llama;
     inner.xerj = xerj_proc;
     inner.llama = llama_proc;
-    inner.corpus_files = crate::control::count_files(&cfg.kb_dir);
+    inner.corpus_files = crate::corpus::count_files(&cfg, &state.store);
     if let Some((zh, en)) = notices.into_iter().next() {
         inner.notice = Some(Notice::new(zh, en, true));
     }
@@ -176,6 +180,22 @@ pub fn spawn_health(state: Shared) {
                     if inner.notice.is_none() {
                         inner.notice = Some(Notice::new(zh, en, true));
                     }
+                }
+            }
+
+            // 监听器在 xerj 就绪前记下了待同步：现在补跑一次增量索引。
+            if xerj_loaded {
+                let pending = {
+                    let mut inner = state.inner();
+                    if inner.sync_pending && !inner.index.running {
+                        inner.sync_pending = false;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if pending {
+                    crate::index::request_sync(state.clone());
                 }
             }
 

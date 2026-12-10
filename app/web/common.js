@@ -38,6 +38,26 @@ const KB = (() => {
       'section.documents': '文档',
       'section.preview': '预览',
       'section.sources': '来源',
+      'section.watch': '关联目录',
+      'watch.add': '关联目录',
+      'watch.addTitle': '关联本地目录',
+      'watch.hint': '关联后，目录里的文件会自动同步到知识库；源目录只读，不会被修改。',
+      'watch.pathPlaceholder': '例如：D:\\资料\\合同',
+      'watch.pick': '选择文件夹…',
+      'watch.inputPath': '输入路径…',
+      'watch.empty': '还没有关联目录',
+      'watch.local': '本地知识库',
+      'watch.linked': '关联目录',
+      'watch.files': '{n} 个文件',
+      'watch.remove': '移除',
+      'watch.removeTitle': '移除关联目录',
+      'watch.removeBody': '移除「{name}」的关联？只会从知识库中移除，不会删除源目录里的文件。',
+      'watch.added': '已关联 {name}，正在同步知识库',
+      'watch.removed': '已移除 {name} 的关联',
+      'watch.status.ok': '正常',
+      'watch.status.syncing': '同步中',
+      'watch.status.unavailable': '目录不可用',
+      'watch.readonly': '只读',
       'index.build': '更新知识库',
       'index.rebuild': '重新整理',
       'index.running': '正在更新',
@@ -187,6 +207,26 @@ const KB = (() => {
       'section.documents': 'Documents',
       'section.preview': 'Preview',
       'section.sources': 'Sources',
+      'section.watch': 'Linked folders',
+      'watch.add': 'Link folder',
+      'watch.addTitle': 'Link a local folder',
+      'watch.hint': 'Files in linked folders are synced into the knowledge base automatically. Source folders stay read-only and are never modified.',
+      'watch.pathPlaceholder': 'e.g. D:\\Documents\\contracts',
+      'watch.pick': 'Choose folder…',
+      'watch.inputPath': 'Enter path…',
+      'watch.empty': 'No linked folders yet',
+      'watch.local': 'Local knowledge base',
+      'watch.linked': 'Linked folder',
+      'watch.files': '{n} files',
+      'watch.remove': 'Remove',
+      'watch.removeTitle': 'Remove linked folder',
+      'watch.removeBody': 'Remove the link to "{name}"? Its files are removed from the knowledge base, but the source folder is not deleted.',
+      'watch.added': 'Linked {name}; syncing the knowledge base',
+      'watch.removed': 'Removed the link to {name}',
+      'watch.status.ok': 'OK',
+      'watch.status.syncing': 'Syncing',
+      'watch.status.unavailable': 'Folder unavailable',
+      'watch.readonly': 'Read-only',
       'index.build': 'Update',
       'index.rebuild': 'Reorganize',
       'index.running': 'Updating',
@@ -584,6 +624,14 @@ const KB = (() => {
     applyStatic();
     wireHeader();
     syncPrefs();
+    // 点击空白处收起所有 `<details>` 下拉菜单（主题 / 导入 / 关联目录）。
+    document.addEventListener('click', (event) => {
+      for (const dropdown of document.querySelectorAll('details.dropdown[open]')) {
+        if (!dropdown.contains(event.target)) {
+          dropdown.open = false;
+        }
+      }
+    });
   }
 
   return {
