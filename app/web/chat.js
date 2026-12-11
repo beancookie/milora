@@ -858,6 +858,112 @@ function openSource(path) {
   }).catch(() => {});
 }
 
+/* ---------- 快捷键 ---------- */
+
+function cycleSource(step) {
+  if (!state.sources.length) return;
+  const current = state.selected == null ? -1 : state.selected;
+  state.selected = (current + step + state.sources.length) % state.sources.length;
+  setDrawer(true);
+  renderSources();
+  const card = $('sources').children[state.selected];
+  if (card) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function openSelectedSource() {
+  if (state.selected == null) return;
+  const hit = state.sources[state.selected];
+  if (hit) openSource(hit.path);
+}
+
+function stepChat(step) {
+  if (!state.chats.length) return;
+  let index = state.chats.findIndex((chat) => chat.id === state.sessionId);
+  if (index < 0) index = step > 0 ? -1 : 0;
+  const next = Math.min(state.chats.length - 1, Math.max(0, index + step));
+  if (next === index && state.sessionId) return;
+  loadChat(state.chats[next].id);
+}
+
+function focusExamples() {
+  if ($('welcome').classList.contains('hidden')) return;
+  const first = $('examples').querySelector('.btn-chip');
+  if (first) first.focus();
+}
+
+function modelRows() {
+  return Array.from(($('model-menu') || document).querySelectorAll('.model-row')).filter(
+    (row) => !row.disabled,
+  );
+}
+
+function openModelMenu() {
+  const button = $('model-button');
+  if (button) button.focus();
+  // 下拉内容在 focus-within 之前是隐藏的，先聚焦按钮让菜单显示，再聚焦第一项。
+  const focusRow = () => {
+    const first = modelRows()[0];
+    if (first) first.focus();
+  };
+  if (button) requestAnimationFrame(focusRow);
+  else focusRow();
+}
+
+function wireModelKeys() {
+  const menu = $('model-menu');
+  if (!menu || !menu.parentElement) return;
+  menu.parentElement.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const rows = modelRows();
+    if (!rows.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const current = rows.indexOf(document.activeElement);
+    const step = event.key === 'ArrowDown' ? 1 : -1;
+    const next = current < 0 ? 0 : (current + step + rows.length) % rows.length;
+    rows[next].focus();
+  });
+}
+
+KB.registerShortcuts('chat', [
+  { combo: 'alt+n', labelKey: 'shortcuts.newChat', run: newChat },
+  {
+    combo: 'alt+b',
+    labelKey: 'shortcuts.sidebar',
+    run: () => setSidebar($('sidebar').dataset.collapsed !== 'true'),
+  },
+  { combo: 'alt+s', labelKey: 'shortcuts.sources', run: () => setDrawer(!state.drawerOpen) },
+  { combo: 'alt+m', labelKey: 'shortcuts.model', run: openModelMenu },
+  { combo: 'alt+[', labelKey: 'shortcuts.sourcePrev', run: () => cycleSource(-1) },
+  { combo: 'alt+]', labelKey: 'shortcuts.sourceNext', run: () => cycleSource(1) },
+  { combo: 'alt+o', labelKey: 'shortcuts.sourceOpen', run: openSelectedSource },
+  { combo: 'alt+arrowup', labelKey: 'shortcuts.chatPrev', run: () => stepChat(-1), repeat: true },
+  { combo: 'alt+arrowdown', labelKey: 'shortcuts.chatNext', run: () => stepChat(1), repeat: true },
+  { combo: 'alt+e', labelKey: 'shortcuts.examples', run: focusExamples },
+  { combo: 'enter', labelKey: 'shortcuts.send', docOnly: true },
+  { combo: 'shift+enter', labelKey: 'shortcuts.newline', docOnly: true },
+]);
+
+KB.setTask({ isRunning: () => state.streaming, stop: () => stop() });
+
+KB.onEscape(() => {
+  const active = document.activeElement;
+  if (
+    active &&
+    (active.id === 'model-button' ||
+      active.id === 'model-menu' ||
+      (active.closest && active.closest('#model-menu')))
+  ) {
+    active.blur();
+    return true;
+  }
+  if (state.drawerOpen) {
+    setDrawer(false);
+    return true;
+  }
+  return false;
+});
+
 function nextPollDelay() {
   const snap = state.snap;
   if (!snap) return 800;
@@ -941,6 +1047,7 @@ $('messages').addEventListener('click', (event) => {
 });
 
 restoreSidebar();
+wireModelKeys();
 setDrawer(false);
 renderWelcome();
 renderSources();

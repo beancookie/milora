@@ -123,6 +123,26 @@
     @apply outline-2 outline-offset-1 outline-primary/60;
   }
 
+  /* 快捷键帮助 */
+  .shortcut-list {
+    @apply flex flex-col gap-3;
+  }
+  .shortcut-group-title {
+    @apply mb-1 text-[10px] font-medium uppercase tracking-wide text-base-content/45;
+  }
+  .shortcut-row {
+    @apply flex items-center justify-between gap-3 rounded-field px-1.5 py-1 text-[11.5px] text-base-content/80;
+  }
+  .shortcut-row:nth-child(even) {
+    @apply bg-base-300/20;
+  }
+  .shortcut-keys {
+    @apply flex shrink-0 items-center gap-1;
+  }
+  .shortcut-key {
+    @apply rounded border border-base-300 bg-base-300/60 px-1.5 py-0.5 font-mono text-[10px] leading-none text-base-content/75;
+  }
+
   /* 对话页的历史会话列表 */
   .history-item {
     @apply flex items-center gap-1 rounded-field border border-transparent px-1 py-0.5 transition hover:border-base-300/70 hover:bg-base-300/40;
@@ -216,7 +236,7 @@
     @apply border-primary/40 bg-primary/10;
   }
   .corpus-main {
-    @apply flex min-w-0 flex-1 flex-col gap-0.5 text-left;
+    @apply flex min-w-0 flex-1 flex-col gap-0.5 rounded-sm text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary/60;
   }
   .corpus-name {
     @apply truncate text-[11.5px] text-base-content;
@@ -307,7 +327,7 @@
 
   /* 知识库页：关联目录卡片 */
   .watch-row {
-    @apply flex items-center gap-1.5 rounded-md border border-base-300/60 bg-base-100 px-2 py-1;
+    @apply flex items-center gap-1.5 rounded-md border border-base-300/60 bg-base-100 px-2 py-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary/60;
   }
   .watch-row[data-status="unavailable"] {
     @apply border-error/50;

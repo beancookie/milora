@@ -16,7 +16,7 @@
     </script>
     <link rel="stylesheet" href="/styles.css" />
   </head>
-  <body data-title="library.title" class="h-screen overflow-hidden bg-base-100 font-sans text-base-content">
+  <body data-title="library.title" data-page="library" class="h-screen overflow-hidden bg-base-100 font-sans text-base-content">
     <div class="flex h-full flex-col gap-2 p-3">
       <!-- 顶栏 -->
       <header class="flex items-center gap-2.5">
@@ -35,8 +35,19 @@
         <span id="pill-xerj" class="pill"><span>●</span><span>xerj</span></span>
         <span id="pill-llama" class="pill"><span>●</span><span>llama</span></span>
 
+        <button
+          id="shortcuts-open"
+          type="button"
+          class="btn btn-ghost btn-sm px-2 font-normal"
+          data-i18n-title="shortcuts.open"
+          aria-keyshortcuts="?"
+          title="快捷键帮助"
+        >
+          ⌨
+        </button>
+
         <details id="theme-menu" class="dropdown dropdown-end">
-          <summary class="btn btn-ghost btn-sm gap-1.5 font-normal" data-i18n-title="theme.title">
+          <summary class="btn btn-ghost btn-sm gap-1.5 font-normal" data-i18n-title="theme.title" aria-keyshortcuts="Alt+T">
             <span aria-hidden="true">◐</span><span id="theme-label" data-i18n="theme">主题</span>
           </summary>
           <div class="dropdown-content z-50 mt-1 w-52 rounded-box border border-base-300 bg-base-200 p-1.5 shadow-xl">
@@ -67,7 +78,7 @@
           </div>
         </details>
 
-        <button id="lang-toggle" type="button" class="btn btn-ghost btn-sm font-normal">EN</button>
+        <button id="lang-toggle" type="button" class="btn btn-ghost btn-sm font-normal" aria-keyshortcuts="Alt+L">EN</button>
       </header>
 
       <!-- 提示条 -->
@@ -109,12 +120,12 @@
             <div id="index-warnings" class="mt-2 hidden rounded-field border border-warning/40 bg-warning/10 p-2 text-[10px] leading-relaxed text-warning"></div>
 
             <div class="mt-2 flex flex-wrap items-center gap-1.5">
-              <button id="index-build" type="button" class="btn btn-primary btn-sm text-[11.5px]" data-i18n="index.build">更新知识库</button>
-              <button id="rebuild" type="button" class="btn btn-ghost btn-sm font-normal text-[11.5px]" data-i18n="index.rebuild">重新整理</button>
-              <button id="index-cancel" type="button" class="btn btn-error btn-sm hidden text-[11.5px]" data-i18n="index.cancel">取消</button>
+              <button id="index-build" type="button" class="btn btn-primary btn-sm text-[11.5px]" data-i18n="index.build" aria-keyshortcuts="Alt+I">更新知识库</button>
+              <button id="rebuild" type="button" class="btn btn-ghost btn-sm font-normal text-[11.5px]" data-i18n="index.rebuild" aria-keyshortcuts="Alt+R">重新整理</button>
+              <button id="index-cancel" type="button" class="btn btn-error btn-sm hidden text-[11.5px]" data-i18n="index.cancel" aria-keyshortcuts="Alt+X">取消</button>
             </div>
 
-            <button id="log-toggle" type="button" class="mt-2 text-left text-[10px] text-primary" data-i18n="index.showLog">查看详情</button>
+            <button id="log-toggle" type="button" class="mt-2 text-left text-[10px] text-primary" data-i18n="index.showLog" aria-keyshortcuts="Alt+G">查看详情</button>
             <div
               id="index-log"
               class="mt-1 hidden max-h-40 overflow-y-auto rounded-field bg-base-300/50 p-2 font-mono text-[9.5px] leading-relaxed text-base-content/55"
@@ -124,7 +135,7 @@
           <div class="mt-1 flex items-center justify-between gap-1.5">
             <div class="section" data-i18n="section.watch">关联目录</div>
             <details id="watch-menu" class="dropdown dropdown-end">
-              <summary class="btn btn-ghost btn-sm gap-1 font-normal text-[11.5px]">
+              <summary class="btn btn-ghost btn-sm gap-1 font-normal text-[11.5px]" data-i18n-title="watch.add" aria-keyshortcuts="Alt+W">
                 <span aria-hidden="true">＋</span><span data-i18n="watch.add">关联目录</span>
               </summary>
               <div class="dropdown-content z-50 mt-1 w-40 rounded-box border border-base-300 bg-base-200 p-1.5 shadow-xl">
@@ -142,6 +153,8 @@
                 id="corpus-search"
                 class="input input-bordered input-sm w-32 text-[11px]"
                 data-i18n-placeholder="corpus.search"
+                data-i18n-title="corpus.search"
+                aria-keyshortcuts="/"
                 placeholder="搜索文件…"
               />
               <details id="import-menu" class="dropdown dropdown-end">
@@ -149,9 +162,9 @@
                   <span aria-hidden="true">＋</span><span data-i18n="corpus.import">导入</span>
                 </summary>
                 <div class="dropdown-content z-50 mt-1 w-40 rounded-box border border-base-300 bg-base-200 p-1.5 shadow-xl">
-                  <button type="button" id="import-text" class="theme-option" data-i18n="import.text">粘贴文本</button>
-                  <button type="button" id="import-files-btn" class="theme-option" data-i18n="import.files">导入文件</button>
-                  <button type="button" id="import-dir-btn" class="theme-option" data-i18n="import.dir">导入目录</button>
+                  <button type="button" id="import-text" class="theme-option" data-i18n="import.text" aria-keyshortcuts="Alt+V">粘贴文本</button>
+                  <button type="button" id="import-files-btn" class="theme-option" data-i18n="import.files" aria-keyshortcuts="Alt+O">导入文件</button>
+                  <button type="button" id="import-dir-btn" class="theme-option" data-i18n="import.dir" aria-keyshortcuts="Alt+U">导入目录</button>
                 </div>
               </details>
             </div>

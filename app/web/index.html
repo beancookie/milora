@@ -16,7 +16,7 @@
     </script>
     <link rel="stylesheet" href="/styles.css" />
   </head>
-  <body data-title="app.title" class="h-screen overflow-hidden bg-base-100 font-sans text-base-content">
+  <body data-title="app.title" data-page="chat" class="h-screen overflow-hidden bg-base-100 font-sans text-base-content">
     <div class="flex h-full flex-col gap-2 p-3">
       <!-- 顶栏 -->
       <header class="flex items-center gap-2.5">
@@ -25,6 +25,7 @@
           type="button"
           class="btn btn-ghost btn-sm px-2 font-normal"
           data-i18n-title="sidebar.toggle"
+          aria-keyshortcuts="Alt+B"
           title="收起 / 展开历史"
         >
           ☰
@@ -44,8 +45,19 @@
         <span id="pill-xerj" class="pill"><span>●</span><span>xerj</span></span>
         <span id="pill-llama" class="pill"><span>●</span><span>llama</span></span>
 
+        <button
+          id="shortcuts-open"
+          type="button"
+          class="btn btn-ghost btn-sm px-2 font-normal"
+          data-i18n-title="shortcuts.open"
+          aria-keyshortcuts="?"
+          title="快捷键帮助"
+        >
+          ⌨
+        </button>
+
         <details id="theme-menu" class="dropdown dropdown-end">
-          <summary class="btn btn-ghost btn-sm gap-1.5 font-normal" data-i18n-title="theme.title">
+          <summary class="btn btn-ghost btn-sm gap-1.5 font-normal" data-i18n-title="theme.title" aria-keyshortcuts="Alt+T">
             <span aria-hidden="true">◐</span><span id="theme-label" data-i18n="theme">主题</span>
           </summary>
           <div class="dropdown-content z-50 mt-1 w-52 rounded-box border border-base-300 bg-base-200 p-1.5 shadow-xl">
@@ -76,7 +88,7 @@
           </div>
         </details>
 
-        <button id="lang-toggle" type="button" class="btn btn-ghost btn-sm font-normal">EN</button>
+        <button id="lang-toggle" type="button" class="btn btn-ghost btn-sm font-normal" aria-keyshortcuts="Alt+L">EN</button>
       </header>
 
       <!-- 提示条 -->
@@ -95,7 +107,7 @@
         <aside id="sidebar" class="panel mr-2.5 flex w-[248px] shrink-0 flex-col overflow-hidden" data-collapsed="false">
           <div class="flex items-center justify-between gap-2 px-2.5 pb-1 pt-2.5">
             <span class="section" data-i18n="section.history">历史对话</span>
-            <button id="chat-new" type="button" class="btn btn-primary btn-sm gap-1 font-normal" data-i18n="chat.new">新对话</button>
+            <button id="chat-new" type="button" class="btn btn-primary btn-sm gap-1 font-normal" data-i18n="chat.new" data-i18n-title="chat.new" aria-keyshortcuts="Alt+N">新对话</button>
           </div>
           <div id="chat-history" class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-1.5"></div>
         </aside>
@@ -103,7 +115,7 @@
         <!-- 中：对话 -->
         <section class="panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div class="flex shrink-0 items-center justify-end px-2.5 pt-1.5">
-            <button id="sources-toggle" type="button" class="btn btn-ghost btn-xs gap-1.5 font-normal">
+            <button id="sources-toggle" type="button" class="btn btn-ghost btn-xs gap-1.5 font-normal" data-i18n-title="section.sources" aria-keyshortcuts="Alt+S">
               <span data-i18n="section.sources">来源</span>
               <span id="source-count" class="text-[9.5px] text-base-content/50">0</span>
             </button>
@@ -131,7 +143,7 @@
               ></textarea>
               <div class="composer-bar">
                 <div class="dropdown dropdown-top">
-                  <div tabindex="0" role="button" id="model-button" class="model-button">
+                  <div tabindex="0" role="button" id="model-button" class="model-button" data-i18n-title="model.select" aria-keyshortcuts="Alt+M">
                     <span class="model-dot" aria-hidden="true"></span>
                     <span id="model-label" data-i18n="model.select">模型</span>
                     <span class="text-[9px] text-base-content/45" aria-hidden="true">▾</span>
@@ -139,7 +151,7 @@
                   <ul tabindex="0" id="model-menu" class="dropdown-content z-40 mb-1 max-h-72 w-64 overflow-y-auto rounded-box border border-base-300 bg-base-200 p-1 shadow-xl"></ul>
                 </div>
                 <span id="composer-hint" class="composer-hint hidden"></span>
-                <button id="send" type="button" class="btn btn-primary shrink-0 px-4 text-[12.5px]" data-i18n="send">发送</button>
+                <button id="send" type="button" class="btn btn-primary shrink-0 px-4 text-[12.5px]" data-i18n="send" data-i18n-title="send" aria-keyshortcuts="Enter">发送</button>
               </div>
             </div>
           </div>

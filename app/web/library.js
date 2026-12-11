@@ -177,6 +177,8 @@ function renderWatch() {
     const row = document.createElement('div');
     row.className = 'watch-row';
     row.dataset.status = dir.status || 'ok';
+    row.dataset.watchId = String(dir.id);
+    row.tabIndex = 0;
     const status = t(`watch.status.${dir.status || 'ok'}`);
     row.innerHTML =
       `<div class="watch-main">
@@ -407,6 +409,9 @@ function renderTree(container, node, readonly = false) {
     const row = document.createElement('div');
     row.className = 'tree-folder';
     row.dataset.open = String(open);
+    row.dataset.folder = folder.path;
+    row.dataset.count = String(countFiles(folder));
+    row.dataset.readonly = String(Boolean(readonly));
     row.setAttribute('aria-expanded', String(open));
     row.tabIndex = 0;
     row.title = folder.name;
@@ -462,6 +467,8 @@ function fileRow(file, label, tree) {
   const row = document.createElement('div');
   row.className = tree ? 'corpus-row tree-file' : 'corpus-row';
   row.dataset.active = String(file.path === state.previewPath);
+  row.dataset.path = file.path;
+  row.dataset.readonly = String(Boolean(file.readonly));
   row.title = file.path;
   const pending = pendingFile(file);
   const icon = tree ? `<span class="tree-file-icon">${ICON_FILE}</span>` : '';
@@ -827,6 +834,180 @@ async function cancelIndex() {
   }
 }
 
+/* ---------- 快捷键 ---------- */
+
+function isReadonlyPath(path) {
+  return String(path || '').replace(/\\/g, '/').startsWith('_linked_/');
+}
+
+function focusedTreeRow() {
+  const active = document.activeElement;
+  if (!active || !active.closest) return null;
+  return active.closest('#corpus-list .corpus-row, #corpus-list .tree-folder');
+}
+
+/// 快捷键作用对象：优先当前聚焦的行，其次当前预览。
+function shortcutTarget() {
+  const row = focusedTreeRow();
+  if (row) {
+    if (row.classList.contains('tree-folder')) {
+      return {
+        kind: 'folder',
+        path: row.dataset.folder,
+        count: Number(row.dataset.count) || 0,
+        readonly: row.dataset.readonly === 'true',
+      };
+    }
+    return {
+      kind: 'file',
+      path: row.dataset.path,
+      readonly: row.dataset.readonly === 'true' || isReadonlyPath(row.dataset.path),
+    };
+  }
+  if (state.preview) {
+    return {
+      kind: 'file',
+      path: state.preview.path,
+      readonly: isReadonlyPath(state.preview.path),
+    };
+  }
+  return null;
+}
+
+function renameShortcut() {
+  const target = shortcutTarget();
+  if (!target || target.kind !== 'file') return;
+  if (target.readonly) {
+    KB.showNotice(t('corpus.readonlyAction'), true);
+    return;
+  }
+  openRename(target.path);
+}
+
+function deleteShortcut() {
+  const active = document.activeElement;
+  const watchRow = active && active.closest && active.closest('#watch-list .watch-row');
+  if (watchRow) {
+    const dir = state.watch.find((item) => String(item.id) === watchRow.dataset.watchId);
+    if (dir) askRemoveWatch(dir);
+    return;
+  }
+
+  const target = shortcutTarget();
+  if (!target) return;
+  if (target.readonly) {
+    KB.showNotice(t('corpus.readonlyAction'), true);
+    return;
+  }
+  if (target.kind === 'folder') {
+    askDelete(target.path, true, target.count);
+    return;
+  }
+  askDelete(target.path);
+}
+
+function openExternalShortcut() {
+  const target = shortcutTarget();
+  if (target && target.kind === 'file') openFile(target.path);
+}
+
+function cycleImageTab(step) {
+  const tabs = Array.from(document.querySelectorAll('#preview-body [data-image-tab]'));
+  if (tabs.length < 2) return;
+  const current = tabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true');
+  const next = tabs[(Math.max(0, current) + step + tabs.length) % tabs.length];
+  if (next) next.click();
+}
+
+function treeItems() {
+  return Array.from(document.querySelectorAll('#corpus-list .tree-folder, #corpus-list .corpus-main'));
+}
+
+function moveTreeFocus(step) {
+  const items = treeItems();
+  if (!items.length) return;
+  const current = items.indexOf(document.activeElement);
+  const next = Math.min(items.length - 1, Math.max(0, (current < 0 ? -1 : current) + step));
+  if (items[next] === document.activeElement) return;
+  items[next].focus();
+  items[next].scrollIntoView({ block: 'nearest' });
+}
+
+function focusTreeEdge(last) {
+  const items = treeItems();
+  if (!items.length) return;
+  const item = items[last ? items.length - 1 : 0];
+  item.focus();
+  item.scrollIntoView({ block: 'nearest' });
+}
+
+function onTreeKeydown(event) {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  const folder = event.target.closest && event.target.closest('.tree-folder');
+  if (folder && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+    const open = folder.dataset.open === 'true';
+    if ((event.key === 'ArrowRight' && !open) || (event.key === 'ArrowLeft' && open)) {
+      event.preventDefault();
+      folder.click();
+    }
+    return;
+  }
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    moveTreeFocus(1);
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    moveTreeFocus(-1);
+  } else if (event.key === 'Home') {
+    event.preventDefault();
+    focusTreeEdge(false);
+  } else if (event.key === 'End') {
+    event.preventDefault();
+    focusTreeEdge(true);
+  }
+}
+
+KB.registerShortcuts('library', [
+  { combo: 'alt+v', labelKey: 'shortcuts.importText', run: () => $('import-text').click() },
+  { combo: 'alt+o', labelKey: 'shortcuts.importFiles', run: () => $('import-files-btn').click() },
+  { combo: 'alt+u', labelKey: 'shortcuts.importDir', run: () => $('import-dir-btn').click() },
+  {
+    combo: 'alt+w',
+    labelKey: 'shortcuts.watch',
+    run: () => {
+      $('watch-menu').open = true;
+      $('watch-pick-btn').focus();
+    },
+  },
+  { combo: 'alt+i', labelKey: 'shortcuts.index', run: () => $('index-build').click() },
+  { combo: 'alt+r', labelKey: 'shortcuts.rebuild', run: () => $('rebuild').click() },
+  { combo: 'alt+g', labelKey: 'shortcuts.log', run: () => $('log-toggle').click() },
+  { combo: 'alt+enter', labelKey: 'shortcuts.openExternal', run: openExternalShortcut },
+  { combo: 'f2', labelKey: 'shortcuts.rename', run: renameShortcut },
+  { combo: 'delete', labelKey: 'shortcuts.delete', run: deleteShortcut },
+  { combo: 'alt+[', labelKey: 'shortcuts.tabPrev', run: () => cycleImageTab(-1) },
+  { combo: 'alt+]', labelKey: 'shortcuts.tabNext', run: () => cycleImageTab(1) },
+  { combo: null, keys: '↑ / ↓ / Home / End', labelKey: 'shortcuts.treeNav', docOnly: true },
+  { combo: null, keys: '← / →', labelKey: 'shortcuts.treeExpand', docOnly: true },
+  { combo: 'enter', labelKey: 'shortcuts.openPreview', docOnly: true },
+]);
+
+KB.setTask({
+  isRunning: () => Boolean(state.snap && state.snap.index && state.snap.index.running),
+  stop: cancelIndex,
+});
+
+KB.onEscape(() => {
+  const active = document.activeElement;
+  if (active && active.id === 'corpus-search' && active.value) {
+    active.value = '';
+    state.query = '';
+    renderCorpus();
+    return true;
+  }
+  return false;
+});
+
 /* ---------- 轮询 ---------- */
 
 async function pollState() {
@@ -856,6 +1037,15 @@ $('corpus-search').addEventListener('input', (event) => {
   state.query = event.target.value;
   renderCorpus();
 });
+$('corpus-search').addEventListener('keydown', (event) => {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    const first = treeItems()[0];
+    if (first) first.focus();
+  }
+});
+$('corpus-list').addEventListener('keydown', onTreeKeydown);
 
 $('watch-pick-btn').addEventListener('click', () => {
   $('watch-menu').open = false;
@@ -919,6 +1109,13 @@ $('confirm-ok').addEventListener('click', async () => {
     await action();
   } catch (error) {
     KB.flashNotice(String(error.message || error));
+  }
+});
+
+$('rename-input').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    $('rename-confirm').click();
   }
 });
 

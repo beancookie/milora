@@ -4,6 +4,223 @@
 const KB = (() => {
   const $ = (id) => document.getElementById(id);
 
+  /* ---------- 快捷键 ---------- */
+
+  const SHORTCUTS = [];
+  let shortcutScope = 'global';
+  let taskHandlers = null;
+  let escapeHandler = null;
+
+  function isEditable(target) {
+    return Boolean(
+      target &&
+        target.closest &&
+        target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'),
+    );
+  }
+
+  /// 组合键统一成 `alt+n` / `shift+enter` / `?` 这样的字符串。
+  /// 可打印字符直接用 `event.key`，避免不同键盘布局下 `Shift+1` 变成 `!` 的问题。
+  function comboOf(event) {
+    const parts = [];
+    if (event.ctrlKey) parts.push('ctrl');
+    if (event.altKey) parts.push('alt');
+    if (event.metaKey) parts.push('meta');
+    const key = String(event.key || '').toLowerCase();
+    if (event.shiftKey && key.length > 1) parts.push('shift');
+    parts.push(key);
+    return parts.join('+');
+  }
+
+  function prettyCombo(combo) {
+    if (!combo) return '';
+    return String(combo)
+      .split('+')
+      .map((part) => {
+        if (part === 'alt') return 'Alt';
+        if (part === 'ctrl') return 'Ctrl';
+        if (part === 'meta') return 'Meta';
+        if (part === 'shift') return 'Shift';
+        if (part === 'arrowup') return '↑';
+        if (part === 'arrowdown') return '↓';
+        if (part === 'arrowleft') return '←';
+        if (part === 'arrowright') return '→';
+        if (part === 'enter') return 'Enter';
+        if (part === 'escape') return 'Esc';
+        if (part === 'delete') return 'Delete';
+        if (part.length === 1) return part.toUpperCase();
+        return part.charAt(0).toUpperCase() + part.slice(1);
+      })
+      .join(' + ');
+  }
+
+  function matchesCombo(item, combo) {
+    return Array.isArray(item.combo) ? item.combo.includes(combo) : item.combo === combo;
+  }
+
+  function registerShortcuts(scope, list) {
+    for (const item of list) SHORTCUTS.push({ scope, repeat: false, ...item });
+  }
+
+  /// 页面注册自己的“停止当前任务”，供 Alt+X 调用。
+  function setTask(handlers) {
+    taskHandlers = handlers && typeof handlers.isRunning === 'function' ? handlers : null;
+  }
+
+  /// 页面注册 Esc 的额外层级（例如来源抽屉、模型菜单）。
+  function onEscape(fn) {
+    escapeHandler = typeof fn === 'function' ? fn : null;
+  }
+
+  function closeLayers() {
+    // 原生 <dialog> 自己处理 Esc，交给浏览器关闭。
+    if (document.querySelector('dialog[open]')) return false;
+
+    let closed = false;
+    for (const dropdown of document.querySelectorAll('details.dropdown[open]')) {
+      dropdown.open = false;
+      closed = true;
+    }
+    if (closed) {
+      if (document.activeElement && document.activeElement.closest('details.dropdown')) {
+        document.activeElement.blur();
+      }
+      return true;
+    }
+
+    if (escapeHandler && escapeHandler()) return true;
+
+    const notice = $('notice');
+    if (notice && !notice.classList.contains('hidden')) {
+      const button = $('notice-close');
+      if (button) button.click();
+      return true;
+    }
+    return false;
+  }
+
+  function onShortcutKey(event) {
+    if (event.defaultPrevented) return;
+    if (event.isComposing || event.keyCode === 229) return;
+
+    if (event.key === 'Escape' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      if (closeLayers()) event.preventDefault();
+      return;
+    }
+
+    if (document.querySelector('dialog[open]')) return;
+
+    const combo = comboOf(event);
+    const editable = isEditable(event.target);
+    const plain = !event.altKey && !event.ctrlKey && !event.metaKey;
+    for (const item of SHORTCUTS) {
+      if (item.docOnly) continue;
+      if (item.scope !== 'global' && item.scope !== shortcutScope) continue;
+      if (!matchesCombo(item, combo)) continue;
+      if (item.when && !item.when()) continue;
+      if (editable && plain && !item.allowInInput) continue;
+      if (event.repeat && !item.repeat) {
+        event.preventDefault();
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      item.run(event);
+      return;
+    }
+  }
+
+  function initShortcuts() {
+    shortcutScope =
+      document.body.dataset.page ||
+      (location.pathname.replace(/\/+$/, '') === '/library' ? 'library' : 'chat');
+    document.addEventListener('keydown', onShortcutKey, true);
+  }
+
+  function togglePage() {
+    const onLibrary = location.pathname.replace(/\/+$/, '') === '/library';
+    location.assign(onLibrary ? '/' : '/library');
+  }
+
+  function focusPrimary() {
+    const el = $('corpus-search') || $('input');
+    if (!el) return;
+    el.focus();
+    if (el.tagName === 'INPUT' && el.select) el.select();
+  }
+
+  function cycleTheme() {
+    const index = THEMES.indexOf(state.theme);
+    setTheme(THEMES[(index + 1) % THEMES.length]);
+  }
+
+  function ensureHelpDialog() {
+    let dialog = $('shortcuts-modal');
+    if (dialog) return dialog;
+    dialog = document.createElement('dialog');
+    dialog.id = 'shortcuts-modal';
+    dialog.className = 'modal';
+    dialog.innerHTML =
+      `<div class="modal-box w-11/12 max-w-xl bg-base-200">
+         <div class="flex items-center justify-between gap-2">
+           <h3 class="text-[15px] font-semibold" data-shortcuts-title></h3>
+           <button type="button" id="shortcuts-close" class="btn btn-ghost btn-sm px-1.5 font-normal text-[15px]">×</button>
+         </div>
+         <p class="mt-1 text-[11px] leading-relaxed text-base-content/55" data-shortcuts-hint></p>
+         <div id="shortcuts-body" class="shortcut-list mt-3 max-h-[65vh] overflow-y-auto pr-1"></div>
+       </div>
+       <form method="dialog" class="modal-backdrop"><button>close</button></form>`;
+    document.body.appendChild(dialog);
+    dialog.querySelector('#shortcuts-close').addEventListener('click', () => dialog.close());
+    return dialog;
+  }
+
+  function renderShortcutHelp() {
+    const dialog = ensureHelpDialog();
+    const title = dialog.querySelector('[data-shortcuts-title]');
+    if (title) title.textContent = t('shortcuts.title');
+    const hint = dialog.querySelector('[data-shortcuts-hint]');
+    if (hint) hint.textContent = t('shortcuts.hint');
+    const close = dialog.querySelector('#shortcuts-close');
+    if (close) {
+      close.title = t('shortcuts.close');
+      close.setAttribute('aria-label', t('shortcuts.close'));
+    }
+
+    const scopes = ['global'];
+    if (shortcutScope !== 'global') scopes.push(shortcutScope);
+    const body = dialog.querySelector('#shortcuts-body');
+    if (!body) return;
+    body.innerHTML = scopes
+      .map((scope) => {
+        const items = SHORTCUTS.filter((item) => item.scope === scope);
+        if (!items.length) return '';
+        const labelKey = scope === 'global' ? 'shortcuts.global' : `shortcuts.${scope}`;
+        const rows = items
+          .map((item) => {
+            const keys =
+              item.keys ||
+              (Array.isArray(item.combo)
+                ? item.combo.map(prettyCombo).join(' / ')
+                : prettyCombo(item.combo));
+            const keyHtml = keys
+              .split(' / ')
+              .map((part) => `<kbd class="shortcut-key">${esc(part)}</kbd>`)
+              .join('<span class="text-[9px] text-base-content/35">/</span>');
+            return `<div class="shortcut-row"><span>${esc(t(item.labelKey))}</span><span class="shortcut-keys">${keyHtml}</span></div>`;
+          })
+          .join('');
+        return `<section><div class="shortcut-group-title">${esc(t(labelKey))}</div>${rows}</section>`;
+      })
+      .join('');
+  }
+
+  function openShortcuts() {
+    renderShortcutHelp();
+    const dialog = ensureHelpDialog();
+    if (!dialog.open) dialog.showModal();
+  }
+
   const STR = {
     zh: {
       'app.title': 'Milora 知识库',
@@ -185,6 +402,50 @@ const KB = (() => {
       'examples.a': '这份资料主要讲了什么？',
       'examples.b': '有哪些关键结论？',
       'examples.c': '怎么快速上手？',
+      'shortcuts.open': '快捷键帮助',
+      'shortcuts.title': '键盘快捷键',
+      'shortcuts.hint': '当前页面可用的快捷键，按 Esc 关闭。',
+      'shortcuts.global': '通用',
+      'shortcuts.chat': '对话',
+      'shortcuts.library': '知识库',
+      'shortcuts.close': '关闭',
+      'shortcuts.help': '打开快捷键帮助',
+      'shortcuts.focus': '聚焦输入框 / 搜索框',
+      'shortcuts.page': '切换对话 / 知识库',
+      'shortcuts.theme': '切换主题',
+      'shortcuts.lang': '切换中文 / English',
+      'shortcuts.stop': '停止生成 / 取消索引',
+      'shortcuts.escape': '关闭下拉、抽屉或提示',
+      'shortcuts.newChat': '新对话',
+      'shortcuts.sidebar': '收起 / 展开历史',
+      'shortcuts.sources': '展开 / 收起来源',
+      'shortcuts.model': '打开模型菜单（↑↓ 选择）',
+      'shortcuts.sourcePrev': '上一个来源',
+      'shortcuts.sourceNext': '下一个来源',
+      'shortcuts.sourceOpen': '用系统程序打开当前来源',
+      'shortcuts.chatPrev': '上一条历史会话',
+      'shortcuts.chatNext': '下一条历史会话',
+      'shortcuts.examples': '聚焦示例问题',
+      'shortcuts.send': '发送',
+      'shortcuts.newline': '换行',
+      'shortcuts.search': '搜索文件',
+      'shortcuts.importText': '粘贴文本导入',
+      'shortcuts.importFiles': '导入文件',
+      'shortcuts.importDir': '导入目录',
+      'shortcuts.watch': '关联本地目录（↑↓ 选择）',
+      'shortcuts.index': '更新知识库',
+      'shortcuts.rebuild': '重新整理知识库',
+      'shortcuts.log': '展开 / 收起索引日志',
+      'shortcuts.openExternal': '用系统程序打开当前预览',
+      'shortcuts.rename': '重命名',
+      'shortcuts.delete': '删除',
+      'shortcuts.tabPrev': '图片页签：上一个',
+      'shortcuts.tabNext': '图片页签：下一个',
+      'shortcuts.treeNav': '在文档树中移动',
+      'shortcuts.treeExpand': '折叠 / 展开文件夹',
+      'shortcuts.openPreview': '打开预览',
+      'shortcuts.watchRemove': '移除关联目录',
+      'corpus.readonlyAction': '关联目录中的文件只读，请在源目录操作',
       'action.cancel': '取消',
       'action.confirm': '确定',
     },
@@ -368,6 +629,50 @@ const KB = (() => {
       'examples.a': 'What are these documents about?',
       'examples.b': 'What are the key takeaways?',
       'examples.c': 'How do I get started?',
+      'shortcuts.open': 'Keyboard shortcuts',
+      'shortcuts.title': 'Keyboard shortcuts',
+      'shortcuts.hint': 'Shortcuts available on this page. Press Esc to close.',
+      'shortcuts.global': 'General',
+      'shortcuts.chat': 'Chat',
+      'shortcuts.library': 'Library',
+      'shortcuts.close': 'Close',
+      'shortcuts.help': 'Open shortcut help',
+      'shortcuts.focus': 'Focus input / search',
+      'shortcuts.page': 'Switch Chat / Library',
+      'shortcuts.theme': 'Cycle theme',
+      'shortcuts.lang': 'Switch Chinese / English',
+      'shortcuts.stop': 'Stop generation / cancel indexing',
+      'shortcuts.escape': 'Close dropdown, drawer, or notice',
+      'shortcuts.newChat': 'New chat',
+      'shortcuts.sidebar': 'Toggle history',
+      'shortcuts.sources': 'Toggle sources',
+      'shortcuts.model': 'Open model menu (↑↓ to choose)',
+      'shortcuts.sourcePrev': 'Previous source',
+      'shortcuts.sourceNext': 'Next source',
+      'shortcuts.sourceOpen': 'Open current source with system app',
+      'shortcuts.chatPrev': 'Previous chat',
+      'shortcuts.chatNext': 'Next chat',
+      'shortcuts.examples': 'Focus example questions',
+      'shortcuts.send': 'Send',
+      'shortcuts.newline': 'New line',
+      'shortcuts.search': 'Search files',
+      'shortcuts.importText': 'Paste text',
+      'shortcuts.importFiles': 'Import files',
+      'shortcuts.importDir': 'Import folder',
+      'shortcuts.watch': 'Link a local folder (↑↓ to choose)',
+      'shortcuts.index': 'Update knowledge base',
+      'shortcuts.rebuild': 'Rebuild knowledge base',
+      'shortcuts.log': 'Toggle index log',
+      'shortcuts.openExternal': 'Open current preview with system app',
+      'shortcuts.rename': 'Rename',
+      'shortcuts.delete': 'Delete',
+      'shortcuts.tabPrev': 'Image tab: previous',
+      'shortcuts.tabNext': 'Image tab: next',
+      'shortcuts.treeNav': 'Move through the file tree',
+      'shortcuts.treeExpand': 'Collapse / expand folder',
+      'shortcuts.openPreview': 'Open preview',
+      'shortcuts.watchRemove': 'Remove linked folder',
+      'corpus.readonlyAction': 'Files in linked folders are read-only; edit them in the source folder',
       'action.cancel': 'Cancel',
       'action.confirm': 'Confirm',
     },
@@ -492,6 +797,26 @@ const KB = (() => {
     }
     const themeLabel = $('theme-label');
     if (themeLabel) themeLabel.textContent = t(`theme.${state.theme}`);
+    applyShortcutHints();
+  }
+
+  /// 给带 aria-keyshortcuts 的按钮补上“标题（快捷键）”，鼠标悬停即可发现。
+  function applyShortcutHints() {
+    for (const el of document.querySelectorAll('[aria-keyshortcuts]')) {
+      const keys = el.getAttribute('aria-keyshortcuts');
+      if (!keys) continue;
+      const suffix = ` (${keys})`;
+      let base =
+        el.getAttribute('title') ||
+        el.getAttribute('aria-label') ||
+        String(el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (base.endsWith(suffix)) base = base.slice(0, -suffix.length);
+      // 原本没有标题的按钮，第一次补全后不要在下一次把快捷键再当成标题拼一遍。
+      if (el.dataset.shortcutEmpty === '1') base = '';
+      if (base) delete el.dataset.shortcutEmpty;
+      else el.dataset.shortcutEmpty = '1';
+      el.title = base ? `${base}${suffix}` : keys;
+    }
   }
 
   function setLang(lang, persist = true) {
@@ -593,6 +918,8 @@ const KB = (() => {
         renderNotice(null);
       });
     }
+    const shortcutsOpen = $('shortcuts-open');
+    if (shortcutsOpen) shortcutsOpen.addEventListener('click', openShortcuts);
   }
 
   /**
@@ -651,6 +978,7 @@ const KB = (() => {
     setTheme(state.theme, false);
     applyStatic();
     wireHeader();
+    initShortcuts();
     syncPrefs();
     // 点击空白处收起所有 `<details>` 下拉菜单（主题 / 导入 / 关联目录）。
     document.addEventListener('click', (event) => {
@@ -661,6 +989,21 @@ const KB = (() => {
       }
     });
   }
+
+  registerShortcuts('global', [
+    { combo: '?', labelKey: 'shortcuts.help', run: openShortcuts },
+    { combo: '/', labelKey: 'shortcuts.focus', run: focusPrimary },
+    { combo: 'alt+p', labelKey: 'shortcuts.page', run: togglePage },
+    { combo: 'alt+t', labelKey: 'shortcuts.theme', run: cycleTheme },
+    { combo: 'alt+l', labelKey: 'shortcuts.lang', run: () => setLang(state.lang === 'zh' ? 'en' : 'zh') },
+    {
+      combo: 'alt+x',
+      labelKey: 'shortcuts.stop',
+      when: () => Boolean(taskHandlers && taskHandlers.isRunning()),
+      run: () => taskHandlers && taskHandlers.stop(),
+    },
+    { combo: 'escape', labelKey: 'shortcuts.escape', docOnly: true },
+  ]);
 
   return {
     $,
@@ -685,6 +1028,10 @@ const KB = (() => {
     getLocalNotice,
     apiGet,
     apiPost,
+    registerShortcuts,
+    setTask,
+    onEscape,
+    openShortcuts,
     init,
   };
 })();
