@@ -21,12 +21,13 @@ const MAX_SEGMENTS: usize = 12;
 const MAX_PATH_CHARS: usize = 180;
 const MAX_SEGMENT_CHARS: usize = 80;
 
-/// 禁止导入的扩展名：可执行文件、压缩包、镜像、音视频、图片、字体和模型文件。
+/// 禁止导入的扩展名：可执行文件、压缩包、镜像、音视频、字体和模型文件。
+/// 图片允许导入，导入后由 OCR 在转换阶段提取文字。
 const BLOCKED: &[&str] = &[
     "exe", "dll", "msi", "msix", "bat", "cmd", "com", "scr", "sys", "cpl", "ocx", "jar", "zip",
     "7z", "rar", "tar", "gz", "bz2", "xz", "zst", "iso", "img", "vhd", "vhdx", "bin", "gguf",
-    "mp3", "wav", "flac", "aac", "ogg", "m4a", "mp4", "mkv", "avi", "mov", "wmv", "webm", "jpg",
-    "jpeg", "png", "gif", "bmp", "webp", "ico", "svg", "ttf", "otf", "woff", "woff2",
+    "mp3", "wav", "flac", "aac", "ogg", "m4a", "mp4", "mkv", "avi", "mov", "wmv", "webm", "svg",
+    "ttf", "otf", "woff", "woff2",
 ];
 
 /// 文本导入允许的扩展名；未写扩展名时自动补 `.md`。
@@ -267,19 +268,31 @@ pub fn preview_file(
     let path = virtual_path;
 
     if is_image(&ext) {
+        // 图片的 OCR 在后台索引里完成；这里只读已生成的派生 Markdown，不阻塞预览。
+        let derived = crate::convert::derived_path(&cfg.index_dir, Path::new(&path));
+        let html = crate::convert::peek_text(&target, &derived)
+            .map(|markdown| render_markdown(&markdown).0)
+            .unwrap_or_default();
         return Ok(FilePreview {
             path,
             size,
             modified,
             ext,
             kind: "image".into(),
-            html: String::new(),
+            html,
             truncated: false,
         });
     }
 
     let derived = crate::convert::derived_path(&cfg.index_dir, Path::new(&path));
-    match crate::convert::ensure_text(store, &path, &target, &derived, &ext) {
+    match crate::convert::ensure_text(
+        store,
+        &path,
+        &target,
+        &derived,
+        &ext,
+        &cfg.ocr_dir(),
+    ) {
         Ok(markdown) => {
             let (html, truncated) = render_markdown(&markdown);
             Ok(FilePreview {
@@ -511,6 +524,9 @@ mod tests {
         assert!(is_blocked(Path::new("a.ZIP")));
         assert!(!is_blocked(Path::new("a.pdf")));
         assert!(!is_blocked(Path::new("README")));
+        // 图片允许导入，后续由 OCR 提取文字。
+        assert!(!is_blocked(Path::new("截图.PNG")));
+        assert!(!is_blocked(Path::new("扫描.jpg")));
     }
 
     #[test]

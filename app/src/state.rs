@@ -155,6 +155,8 @@ pub struct Inner {
     pub index: IndexState,
     /// 当前索引任务的取消信号。
     pub index_cancel: Option<Arc<tokio::sync::Notify>>,
+    /// 转换阶段的取消标志（阻塞任务用，不能 await Notify）。
+    pub index_cancel_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub corpus_files: usize,
     pub llama_ok: bool,
     pub llama_ctx: Option<u64>,

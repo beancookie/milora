@@ -2,6 +2,7 @@
 
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -27,6 +28,7 @@ fn now_ms() -> u64 {
 /// 启动索引任务；已有任务在跑时返回 `false`。
 pub fn start(state: Shared, rebuild: bool) -> bool {
     let cancel = Arc::new(Notify::new());
+    let flag = Arc::new(AtomicBool::new(false));
     {
         let lang = state.inner().lang;
         let mut inner = state.inner();
@@ -43,8 +45,9 @@ pub fn start(state: Shared, rebuild: bool) -> bool {
             ..IndexState::default()
         };
         inner.index_cancel = Some(cancel.clone());
+        inner.index_cancel_flag = Some(flag.clone());
     }
-    tokio::spawn(run(state, rebuild, cancel));
+    tokio::spawn(run(state, rebuild, cancel, flag));
     true
 }
 
@@ -116,6 +119,10 @@ pub fn cancel(state: &Shared) -> bool {
     }
     match &inner.index_cancel {
         Some(cancel) => {
+            // 转换阶段靠标志位中断，xerj 阶段靠 Notify，两者都发。
+            if let Some(flag) = &inner.index_cancel_flag {
+                flag.store(true, Ordering::SeqCst);
+            }
             cancel.notify_one();
             true
         }
@@ -123,7 +130,7 @@ pub fn cancel(state: &Shared) -> bool {
     }
 }
 
-async fn run(state: Shared, rebuild: bool, cancel: Arc<Notify>) {
+async fn run(state: Shared, rebuild: bool, cancel: Arc<Notify>, cancel_flag: Arc<AtomicBool>) {
     let cfg = state.cfg.clone();
     let lang = current_lang(&state);
 
@@ -198,36 +205,53 @@ async fn run(state: Shared, rebuild: bool, cancel: Arc<Notify>) {
     );
     let sync_cfg = cfg.clone();
     let store = state.store.clone();
-    let summary =
-        match tokio::task::spawn_blocking(move || crate::convert::sync(&sync_cfg, &store)).await {
-            Ok(Ok(summary)) => summary,
-            Ok(Err(error)) => {
-                finish(
-                    &state,
-                    IndexOutcome::Failed,
-                    tr(
-                        lang,
-                        format!("转换文档失败：{error}"),
-                        format!("Failed to convert documents: {error}"),
-                    ),
-                    None,
-                );
-                return;
-            }
-            Err(error) => {
-                finish(
-                    &state,
-                    IndexOutcome::Failed,
-                    tr(
-                        lang,
-                        format!("转换任务异常退出：{error}"),
-                        format!("The conversion task crashed: {error}"),
-                    ),
-                    None,
-                );
-                return;
-            }
-        };
+    let sync_cancel = cancel_flag.clone();
+    let summary = match tokio::task::spawn_blocking(move || {
+        crate::convert::sync(&sync_cfg, &store, &sync_cancel)
+    })
+    .await
+    {
+        Ok(Ok(summary)) => summary,
+        Ok(Err(error)) => {
+            finish(
+                &state,
+                IndexOutcome::Failed,
+                tr(
+                    lang,
+                    format!("转换文档失败：{error}"),
+                    format!("Failed to convert documents: {error}"),
+                ),
+                None,
+            );
+            return;
+        }
+        Err(error) => {
+            finish(
+                &state,
+                IndexOutcome::Failed,
+                tr(
+                    lang,
+                    format!("转换任务异常退出：{error}"),
+                    format!("The conversion task crashed: {error}"),
+                ),
+                None,
+            );
+            return;
+        }
+    };
+    if cancel_flag.load(Ordering::SeqCst) {
+        finish(
+            &state,
+            IndexOutcome::Cancelled,
+            tr(
+                lang,
+                format!("已取消，本次已转换 {} 个文档", summary.converted),
+                format!("Cancelled after converting {} document(s)", summary.converted),
+            ),
+            None,
+        );
+        return;
+    }
     if summary.converted > 0 {
         push_line(
             &state,
@@ -468,6 +492,21 @@ fn push_failure(state: &Shared, lang: Lang, failure: &crate::convert::Failure) {
             "扫描版 PDF 无法提取文字，已保留原文件（可用原生查看器打开）",
             "Scanned PDF has no extractable text; the original is kept (open it with the native viewer)",
         ),
+        "ocrMissing" => tr(
+            lang,
+            "图片识别模型缺失（models/ocr/ 下应有 det.mnn、rec.mnn、dict.txt），已跳过",
+            "The image OCR model is missing (models/ocr/ should contain det.mnn, rec.mnn and dict.txt); skipped",
+        ),
+        "ocrEmpty" => tr(
+            lang,
+            "图片中没有识别到文字，已保留原文件",
+            "No text was recognized in the image; the original is kept",
+        ),
+        "ocrFailed" => tr(
+            lang,
+            "图片识别失败，已跳过",
+            "Image OCR failed; skipped",
+        ),
         "encrypted" => tr(lang, "加密文档无法转换，已跳过", "Encrypted document was skipped"),
         "unsupported" => tr(lang, "格式不支持转换，已跳过", "Unsupported format was skipped"),
         "resourceLimit" => tr(
@@ -519,6 +558,7 @@ fn finish(state: &Shared, outcome: IndexOutcome, summary: String, fingerprint: O
             None
         };
         inner.index_cancel = None;
+        inner.index_cancel_flag = None;
         if outcome == IndexOutcome::Ok {
             if let Some(fingerprint) = fingerprint {
                 inner.index.fingerprint = Some(fingerprint);

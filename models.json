@@ -2,17 +2,6 @@
   "default": "qwen35-0.8b-q8",
   "models": [
     {
-      "id": "qwen35-0.8b-q4km",
-      "name": "Qwen3.5-0.8B · Q4_K_M",
-      "repo": "unsloth/Qwen3.5-0.8B-GGUF",
-      "files": ["Qwen3.5-0.8B-Q4_K_M.gguf"],
-      "size_gb": 0.5,
-      "ctx": 8192,
-      "note": "阿里通义 · 默认模型，中英均衡 · Apache-2.0",
-      "note_en": "Alibaba Tongyi · default model, balanced Chinese/English · Apache-2.0",
-      "runnable": true
-    },
-    {
       "id": "qwen35-0.8b-q8",
       "name": "Qwen3.5-0.8B · Q8_0",
       "repo": "unsloth/Qwen3.5-0.8B-GGUF",
@@ -21,28 +10,6 @@
       "ctx": 8192,
       "note": "阿里通义 · 同模型的高精度量化，更准、更占内存 · Apache-2.0",
       "note_en": "Alibaba Tongyi · high-precision quant of the same model, more accurate, more RAM · Apache-2.0",
-      "runnable": true
-    },
-    {
-      "id": "mnn-pocket-0.3b-q41",
-      "name": "MNN-Pocket-0.3B · Q4_1 (QAT)",
-      "repo": "taobao-mnn/MNN-Pocket-0.3B-GGUF",
-      "files": ["MNN-Pocket-0.3B-Instruct-Q4_1.gguf"],
-      "size_gb": 0.18,
-      "ctx": 32768,
-      "note": "阿里 MNN · 端侧小模型，体积最小，响应最快 · Apache-2.0",
-      "note_en": "Alibaba MNN · tiny on-device model, smallest size, fastest replies · Apache-2.0",
-      "runnable": true
-    },
-    {
-      "id": "minicpm4-0.5b-int4",
-      "name": "MiniCPM4-0.5B · Q4_0 (QAT)",
-      "repo": "openbmb/MiniCPM4-0.5B-QAT-Int4-GGUF",
-      "files": ["MiniCPM4-0.5B-QAT-Int4_gptq_aware_q4_0.gguf"],
-      "size_gb": 0.25,
-      "ctx": 32768,
-      "note": "面壁智能 · 端侧小模型，QAT 4-bit，LongRoPE 长上下文 · Apache-2.0",
-      "note_en": "OpenBMB · on-device small model, QAT 4-bit, LongRoPE long context · Apache-2.0",
       "runnable": true
     }
   ]

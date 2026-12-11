@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use crate::config::Config;
@@ -30,6 +31,12 @@ const MARKUP: &[&str] = &["html", "htm", "xml", "svg"];
 pub enum ConvertError {
     /// 扫描版 PDF，需要 OCR。
     Ocr,
+    /// 图片 OCR 模型缺失。
+    OcrMissing,
+    /// 图片里没有识别到文字。
+    OcrEmpty,
+    /// 图片 OCR 引擎出错。
+    OcrFailed,
     /// 不支持的格式。
     Unsupported,
     /// 加密文档。
@@ -46,11 +53,26 @@ impl ConvertError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Ocr => "needsOcr",
+            Self::OcrMissing => "ocrMissing",
+            Self::OcrEmpty => "ocrEmpty",
+            Self::OcrFailed => "ocrFailed",
             Self::Unsupported => "unsupported",
             Self::Encrypted => "encrypted",
             Self::Malformed => "malformed",
             Self::TooLarge => "resourceLimit",
             Self::Io => "io",
+        }
+    }
+}
+
+impl From<crate::ocr::OcrError> for ConvertError {
+    fn from(error: crate::ocr::OcrError) -> Self {
+        use crate::ocr::OcrError;
+        match error {
+            OcrError::Missing => Self::OcrMissing,
+            OcrError::Decode => Self::Malformed,
+            OcrError::Engine => Self::OcrFailed,
+            OcrError::Empty => Self::OcrEmpty,
         }
     }
 }
@@ -132,8 +154,11 @@ pub fn reset(cfg: &Config, store: &Store) {
 }
 
 /// 增量同步：只转换新增/变化的文件，清理原文件已删除的记录。
-pub fn sync(cfg: &Config, store: &Store) -> std::io::Result<Summary> {
+///
+/// `cancel` 在每处理一个文件前检查；取消后只提交已完成的转换，不清理未扫描到的记录。
+pub fn sync(cfg: &Config, store: &Store, cancel: &AtomicBool) -> std::io::Result<Summary> {
     std::fs::create_dir_all(&cfg.index_dir)?;
+    let ocr_dir = cfg.ocr_dir();
     let roots = crate::corpus::roots(cfg, store);
     // 暂时不可用的关联目录（拔盘、断网）保留已有索引，不能当成「文件已删除」。
     let unavailable = crate::corpus::unavailable_prefixes(cfg, store);
@@ -145,8 +170,17 @@ pub fn sync(cfg: &Config, store: &Store) -> std::io::Result<Summary> {
     };
     let mut seen: HashSet<String> = HashSet::new();
     let mut upserts: Vec<DocRow> = Vec::new();
+    let mut cancelled = false;
 
-    for file in &files {
+    // 先处理文本类文件，图片 OCR 放后面：文本几秒内可搜，图片逐步补齐。
+    let text_files = files.iter().filter(|file| !crate::ocr::is_image(&file.ext));
+    let image_files = files.iter().filter(|file| crate::ocr::is_image(&file.ext));
+
+    for file in text_files.chain(image_files) {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
         seen.insert(file.path.clone());
         let rel = Path::new(&file.path);
         let dest = derived_path(&cfg.index_dir, rel);
@@ -154,17 +188,19 @@ pub fn sync(cfg: &Config, store: &Store) -> std::io::Result<Summary> {
         if let Some(row) = existing.remove(&file.path) {
             if row.size == file.size && row.mtime == file.modified {
                 if row.status == "failed" {
-                    summary.skipped += 1;
-                    continue;
-                }
-                if dest.is_file() {
+                    // 之前缺 OCR 模型、现在模型补上了：重试一次，其余失败保持跳过。
+                    if row.error_code != "ocrMissing" || !crate::ocr::ready(&ocr_dir) {
+                        summary.skipped += 1;
+                        continue;
+                    }
+                } else if dest.is_file() {
                     summary.ok += 1;
                     continue;
                 }
             }
         }
 
-        match convert_file(&file.absolute, &dest) {
+        match convert_file(&file.absolute, &dest, &ocr_dir) {
             Ok(()) => {
                 upserts.push(DocRow::ok(&file.path, file.size, file.modified));
                 summary.ok += 1;
@@ -185,6 +221,14 @@ pub fn sync(cfg: &Config, store: &Store) -> std::io::Result<Summary> {
                 });
             }
         }
+    }
+
+    if cancelled {
+        // 没扫描完就不做删除/孤儿清理，避免把还没看到的文件当成「已删除」。
+        store
+            .apply_documents(&upserts, &[])
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        return Ok(summary);
     }
 
     // 目录不可用时保留其派生文件；其余消失的文件才真正删除。
@@ -271,18 +315,37 @@ fn cleanup_derived(cfg: &Config, seen: &HashSet<String>) -> usize {
     removed
 }
 
-fn convert_file(source: &Path, dest: &Path) -> Result<(), ConvertError> {
+fn convert_file(source: &Path, dest: &Path, ocr_dir: &Path) -> Result<(), ConvertError> {
     let bytes = std::fs::read(source).map_err(|_| ConvertError::Io)?;
     let ext = source
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let text = convert_bytes(&bytes, &ext)?;
+    let name = display_name(source);
+    let text = convert_bytes_with(&bytes, &ext, &name, Some(ocr_dir))?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|_| ConvertError::Io)?;
     }
     std::fs::write(dest, text).map_err(|_| ConvertError::Io)
+}
+
+/// 预览用：派生文件比原图新时直接返回，不触发 OCR。
+///
+/// 图片的识别在后台索引里完成；预览只读缓存，避免点开图片卡住一两秒。
+pub fn peek_text(original: &Path, derived: &Path) -> Option<String> {
+    if !is_fresh(original, derived) {
+        return None;
+    }
+    std::fs::read_to_string(derived).ok()
+}
+
+fn display_name(source: &Path) -> String {
+    source
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("图片")
+        .to_string()
 }
 
 /// 预览用：读取派生 Markdown；缺失或过期时按需转换并写回。
@@ -295,6 +358,7 @@ pub fn ensure_text(
     original: &Path,
     derived: &Path,
     ext: &str,
+    ocr_dir: &Path,
 ) -> Result<String, ConvertError> {
     if is_fresh(original, derived) {
         if let Ok(text) = std::fs::read_to_string(derived) {
@@ -305,7 +369,7 @@ pub fn ensure_text(
         }
     }
     let bytes = std::fs::read(original).map_err(|_| ConvertError::Io)?;
-    match convert_bytes(&bytes, ext) {
+    match convert_bytes_with(&bytes, ext, &display_name(original), Some(ocr_dir)) {
         Ok(text) => {
             if let Some(parent) = derived.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -347,9 +411,28 @@ fn is_fresh(original: &Path, derived: &Path) -> bool {
     }
 }
 
-/// 按扩展名把字节转换成 GitHub-Flavored Markdown。
+/// 按扩展名把字节转换成 GitHub-Flavored Markdown（不含 OCR）。
+///
+/// 只用于测试与非图片格式；图片需要 OCR 模型目录，请走 [`convert_bytes_with`]。
+#[cfg(test)]
 pub fn convert_bytes(bytes: &[u8], ext: &str) -> Result<String, ConvertError> {
+    convert_bytes_with(bytes, ext, "", None)
+}
+
+fn convert_bytes_with(
+    bytes: &[u8],
+    ext: &str,
+    name: &str,
+    ocr_dir: Option<&Path>,
+) -> Result<String, ConvertError> {
     let ext = ext.to_ascii_lowercase();
+    if crate::ocr::is_image(&ext) {
+        let Some(dir) = ocr_dir else {
+            return Err(ConvertError::Unsupported);
+        };
+        let text = crate::ocr::recognize(dir, bytes)?;
+        return Ok(crate::ocr::to_markdown(name, &text));
+    }
     if ext.is_empty() || PLAIN.contains(&ext.as_str()) {
         return Ok(decode(bytes));
     }
@@ -574,6 +657,14 @@ mod tests {
         assert!(md.contains("正文 & 更多"));
         assert!(!md.contains("<h1>"));
         assert!(!md.contains("x()"));
+    }
+
+    #[test]
+    fn images_need_ocr() {
+        assert_eq!(
+            convert_bytes(b"not an image", "png").unwrap_err(),
+            ConvertError::Unsupported
+        );
     }
 
     #[test]

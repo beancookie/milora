@@ -67,6 +67,11 @@ impl Config {
     pub fn llm_base(&self) -> String {
         format!("http://127.0.0.1:{}", self.llm_port)
     }
+
+    /// OCR 模型目录（`det.mnn`、`rec.mnn`、`dict.txt`）。
+    pub fn ocr_dir(&self) -> PathBuf {
+        self.models_dir.join("ocr")
+    }
 }
 
 /// 从当前目录向上查找 `models.json` 或 `kb` 目录，返回项目根目录。

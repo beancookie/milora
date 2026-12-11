@@ -543,7 +543,12 @@ function renderPreview() {
     if (file.kind === 'pdf') {
       box.innerHTML = `<iframe class="preview-frame" src="${esc(src)}" title="${esc(file.path)}"></iframe>`;
     } else {
-      box.innerHTML = `<img class="preview-image" src="${esc(src)}" alt="${esc(file.path)}" />`;
+      const ocr = file.html
+        ? `<div class="mt-3 w-full"><div class="mb-1 text-[10px] uppercase tracking-wide text-base-content/45">${esc(
+            t('corpus.ocrText'),
+          )}</div><article class="preview-doc">${file.html}</article></div>`
+        : '';
+      box.innerHTML = `<img class="preview-image" src="${esc(src)}" alt="${esc(file.path)}" />${ocr}`;
     }
     return;
   }

@@ -95,13 +95,13 @@ cargo run --release --manifest-path app\Cargo.toml
 知识库页的 **＋ 导入** 下拉菜单提供三种方式：
 
 - **粘贴文本**：填标题和正文，保存为 `kb\<标题>.md`；
-- **导入文件**：在系统文件框中多选，按原始字节保存，支持 PDF、Word 等格式；
+- **导入文件**：在系统文件框中多选，按原始字节保存，支持 PDF、Word、图片等格式；
 - **导入目录**：选择文件夹，保留子目录结构保存到 `kb\`。
 
 所有导入的文件直接落在 `kb\`（文件夹导入会保留原目录结构），同名文件自动改成 `a (2).md`，
 不会覆盖已有内容。可执行文件、压缩包、音视频等类型会被拒绝；单文件上限 64 MB。导入完成后会
-自动触发一次增量索引，新内容随后即可检索。引用路径显示为相对 `kb\` 的路径，例如 `笔记.md`、
-`资料\a.md`。
+自动触发一次增量索引，新内容随后即可检索。图片会由 OCR 识别出文字后再进入索引。引用路径显示为
+相对 `kb\` 的路径，例如 `笔记.md`、`资料\a.md`、`截图.png`。
 
 知识库页还可以搜索文档、预览、重命名，或把文件移到 `.kb-data\trash\`（移出 `kb\`，不会被
 再次索引）。删除或重命名后会自动更新知识库。
@@ -113,13 +113,18 @@ cargo run --release --manifest-path app\Cargo.toml
 
 - **转换**：使用纯 Rust 的 [anydoc](https://github.com/firecrawl/anydoc)，支持 DOC/DOCX/ODT/RTF、
   PPT/PPTX、XLS/XLSX/XLSB/ODS、PDF、EPUB、CSV；Markdown/文本/JSON/HTML 和代码文件直接读取。
+- **图片识别**：`png/jpg/jpeg/webp/bmp/gif/tif/tiff/ico` 在转换阶段用内置 OCR 提取文字
+  （PaddleOCR PP-OCRv6 Tiny，纯 Rust 引擎），生成带标题和来源说明的 Markdown 后再进入索引。
+  模型位于 `models\ocr\`，随仓库分发，全程离线。
 - **增量**：按「大小 + 修改时间」只转换新增或变化的文件；原文件删除或改名后，派生文件会自动清理。
 - **预览**：Markdown 在服务端渲染成 HTML（过滤原始 HTML 与链接，防止脚本注入）；PDF 用浏览器
-  原生查看器（`<iframe>`）；图片用 `<img>`；其余无法预览的格式提供「用系统程序打开」。
+  原生查看器（`<iframe>`）；图片用 `<img>`，并在下方显示已识别的文字；其余无法预览的格式提供
+  「用系统程序打开」。
 - **索引**：xerj 的语料根改为 `.kb-data\markdown\`，因此整个索引只包含 Markdown，不再受 CSV
   列类型推断、Office 二进制解析差异影响。搜索命中回显时会去掉派生后缀，还原成原始文件路径。
 - **PDF 限制**：扫描版 PDF 没有可提取文字，anydoc 会返回 `NeedsOcr`。这类文件不生成 Markdown
   （也不进入索引），预览仍回退到原生查看器；加密或损坏的文档会跳过并在索引警告里列出。
+  扫描版 PDF 的 OCR 尚未支持，需要时请先转成图片再导入。
 
 派生目录和清单都可以删除；下次索引会重新生成。首次升级到该结构时会自动全量转换并重建一次索引。
 
@@ -174,8 +179,8 @@ cargo run --release --manifest-path app\Cargo.toml
 llama-server 的 `--alias`，不要随意改动。新增模型时放入 GGUF、加一项配置即可；只填
 `repo` + `files` 也能让应用负责下载（先写 `.part`，完成后改名）。
 
-默认模型是 `qwen35-0.8b-q8`：同系列里精度最高的一档，适合知识库问答；想要更快可以在
-左栏切到 `qwen35-0.8b-q4km`，或使用 0.3B / 0.5B 的端侧模型。
+当前只保留 `qwen35-0.8b-q8` 一个模型：同系列里精度最高的一档，适合知识库问答。
+需要更快或更小的模型时，在 `models.json` 里重新加回对应条目即可。
 
 ## 检索与回答
 
@@ -188,7 +193,8 @@ llama-server 的 `--alias`，不要随意改动。新增模型时放入 GGUF、�
 
 xerj 内置的是词法检索（中文使用 CJK 分析器），不是神经网络向量检索；提问时使用文档里
 出现过的词，命中率最高。转换由 anydoc 负责，支持 Markdown、纯文本、CSV、Excel、PDF、Word、
-PowerPoint、EPUB、HTML、JSON 和常见代码文件；扫描版 PDF 没有文字层，只能原生查看。
+PowerPoint、EPUB、HTML、JSON 和常见代码文件；图片先经 OCR 提取文字。扫描版 PDF 没有文字层，
+只能原生查看。
 
 为了稳定输出，应用通过 `chat_template_kwargs.enable_thinking = false` 关闭 Qwen3.5 的
 思考阶段：0.8B 模型的思考很容易占满 `max_tokens`，导致正文为空。
@@ -244,8 +250,13 @@ PowerPoint、EPUB、HTML、JSON 和常见代码文件；扫描版 PDF 没有文�
 
 **某些 PDF 没进索引**
 扫描版 PDF 没有文字层，anydoc 无法提取正文，会返回 `NeedsOcr` 并跳过该文件；预览仍可用
-浏览器原生查看器打开。需要检索时请先用 OCR 工具生成带文字层的 PDF。加密或损坏的文档也会
-被跳过，具体原因见 **知识库** 页的索引警告。
+浏览器原生查看器打开。需要检索时请先把页面导出为图片再导入，或先用 OCR 工具生成带文字层的
+PDF。加密或损坏的文档也会被跳过，具体原因见 **知识库** 页的索引警告。
+
+**图片提示「识别模型缺失」**
+确认 `models\ocr\` 下有 `det.mnn`、`rec.mnn`、`dict.txt` 三个文件（可用 `SHA256SUMS` 校验）。
+补回模型后再点一次 **重建索引**，之前失败的图片会自动重试。图片里没有文字时会提示
+「没有识别到文字」，原文件仍保留。
 
 **第一次回答很慢**
 首个请求要处理约 1700 个提示词 token，0.8B Q8_0 在本机（Ryzen 5 5500U，6 线程）约
@@ -257,8 +268,15 @@ PowerPoint、EPUB、HTML、JSON 和常见代码文件；扫描版 PDF 没有文�
 .\app\target\release\milora.exe --selftest
 ```
 
-会打印项目路径、可执行文件、Web 资源和模型清单，不启动任何进程。
+会打印项目路径、可执行文件、Web 资源、OCR 模型和模型清单，不启动任何进程。
+
+单独验证图片识别（不启动 Web 服务）：
+
+```powershell
+.\app\target\release\milora.exe --ocr .\screenshot.png
+```
 
 ## 许可
 
 应用代码随项目分发。各模型的许可见 `models.json` 中的 `note` 字段（均为 Apache-2.0）。
+图片 OCR 模型位于 `models/ocr/`，来源与许可见 `models/ocr/README.md`。

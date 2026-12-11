@@ -10,6 +10,7 @@ mod import;
 mod index;
 mod models;
 mod net;
+mod ocr;
 mod process;
 mod rag;
 mod state;
@@ -24,6 +25,9 @@ use anyhow::Context;
 async fn main() {
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(selftest());
+    }
+    if let Some(path) = flag_value("--ocr") {
+        std::process::exit(ocr_test(&path));
     }
     if let Err(error) = run().await {
         eprintln!("milora 启动失败：{error:#}");
@@ -78,6 +82,12 @@ fn selftest() -> i32 {
     println!("data_dir    = {}", cfg.data_dir.display());
     println!("db          = {}", cfg.db_path().display());
     println!("models_dir  = {}", cfg.models_dir.display());
+    println!("ocr_dir     = {}", cfg.ocr_dir().display());
+    println!(
+        "ocr         = {} (rusto {})",
+        exists(ocr::ready(&cfg.ocr_dir())),
+        rusto::version()
+    );
     println!("xerj_exe    = {} ({})", cfg.xerj_exe.display(), exists(cfg.xerj_exe.is_file()));
     println!(
         "llama_exe   = {} ({})",
@@ -140,6 +150,55 @@ fn selftest() -> i32 {
 
 fn exists(ok: bool) -> &'static str {
     if ok { "ok" } else { "missing" }
+}
+
+/// 读取 `--flag value` 形式的参数。
+fn flag_value(name: &str) -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == name {
+            return args.next();
+        }
+    }
+    None
+}
+
+/// 离线 OCR 诊断：识别一张图片并打印文字，不启动 Web 服务。
+fn ocr_test(path: &str) -> i32 {
+    let cfg = config::load(config::find_root());
+    let dir = cfg.ocr_dir();
+    if !ocr::ready(&dir) {
+        eprintln!(
+            "OCR 模型缺失：{}（需要 {}、{}、{}）",
+            dir.display(),
+            ocr::DET,
+            ocr::REC,
+            ocr::DICT
+        );
+        return 1;
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("读取图片失败：{error}");
+            return 1;
+        }
+    };
+    match ocr::recognize(&dir, &bytes) {
+        Ok(text) => {
+            println!("{} 行", text.lines);
+            println!("{}", text.text);
+            0
+        }
+        Err(ocr::OcrError::Empty) => {
+            eprintln!("没有识别到文字");
+            0
+        }
+        Err(error) => {
+            eprintln!("识别失败：{error:?}");
+            1
+        }
+    }
 }
 
 /// 用默认浏览器打开界面。
