@@ -153,7 +153,7 @@ cargo run --release --manifest-path app\Cargo.toml
 | `web_port` | `17600` | 本地 Web 界面端口 |
 | `index_prefix` | `kb` | 索引前缀，索引名形如 `kb-*` |
 | `threads` | `6` | 生成线程数 |
-| `top_k` | `5` | 每次检索送入提示词的片段数 |
+| `top_k` | `3` | 每次检索送入提示词的片段数 |
 | `snippet_chars` | `800` | 单个片段截断长度 |
 | `history_limit` | `6` | 提示词里保留的历史消息条数 |
 | `facts_model_dir` | 自动探测 | xerj facts 模型目录；填 `none` 表示不传 |
@@ -185,7 +185,7 @@ llama-server 的 `--alias`，不要随意改动。新增模型时放入 GGUF、�
 ## 检索与回答
 
 1. 应用先把 `kb\` 下的文档转换成派生 Markdown 写到 `.kb-data\markdown\`，再用 `xerj autoindex` 把派生目录切块写入 `kb-*` 索引；启动时和语料变更后按「路径 + 修改时间 + 大小」的指纹自动做增量转换与索引，只有主动点「重新整理」才先清空派生目录和旧索引。
-2. 提问后向 `POST /kb-*/_search` 发送 `multi_match` 查询，字段为 `body` / `title` / `path`，取回最相关的 5 个片段。
+2. 提问后向 `POST /kb-*/_search` 发送 `multi_match` 查询，字段为 `body` / `title` / `path`，取回最相关的 3 个片段。
 3. 片段编号后拼进系统提示词，连同最近 6 条对话发给 llama-server 的
    `/v1/chat/completions`，以 SSE 流式返回给浏览器。
 4. 系统提示词要求模型只依据资料回答、用 `[n]` 标注来源，资料里没有时回答

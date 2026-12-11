@@ -31,7 +31,7 @@ web_port = 17600
 
 # --- 索引与检索 ---
 index_prefix = "kb"
-top_k = 5
+top_k = 3
 snippet_chars = 800
 history_limit = 6
 

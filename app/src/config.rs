@@ -140,7 +140,7 @@ pub fn load(root: PathBuf) -> Config {
         web_port: number(&get, "web_port", DEFAULT_WEB_PORT as usize) as u16,
         index_prefix: get("index_prefix").unwrap_or_else(|| DEFAULT_INDEX_PREFIX.to_string()),
         threads: number(&get, "threads", 6),
-        top_k: number(&get, "top_k", 5),
+        top_k: number(&get, "top_k", 3),
         snippet_chars: number(&get, "snippet_chars", 800),
         history_limit: number(&get, "history_limit", 6),
         facts_model_dir,
