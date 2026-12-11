@@ -551,17 +551,19 @@ function renderPreview() {
       box.innerHTML = `<iframe class="preview-frame" src="${esc(src)}" title="${esc(file.path)}"></iframe>`;
     } else {
       const imagePane = `<div data-image-pane="image"><img class="preview-image" src="${esc(src)}" alt="${esc(file.path)}" /></div>`;
-      if (!file.html) {
-        box.innerHTML = imagePane;
-        return;
-      }
+      // 即使还没识别出文字，也保留页签，避免用户以为页签被移除了。
+      const ocrPane = file.html
+        ? `<div data-image-pane="ocr" class="hidden"><article class="preview-doc">${file.html}</article></div>`
+        : `<div data-image-pane="ocr" class="hidden"><span class="text-[11px] text-base-content/50">${esc(
+            t('corpus.ocrEmpty'),
+          )}</span></div>`;
       box.innerHTML =
-        `<nav class="nav-tabs mb-2 w-fit" role="tablist" aria-label="${esc(t('corpus.previewTabs'))}">
+        `<nav class="nav-tabs sticky top-0 z-10 mb-2 w-fit" role="tablist" aria-label="${esc(t('corpus.previewTabs'))}">
            <button type="button" class="nav-tab is-active" data-image-tab="image" role="tab" aria-selected="true">${esc(t('corpus.tabImage'))}</button>
            <button type="button" class="nav-tab" data-image-tab="ocr" role="tab" aria-selected="false">${esc(t('corpus.tabOcr'))}</button>
          </nav>
          ${imagePane}
-         <div data-image-pane="ocr" class="hidden"><article class="preview-doc">${file.html}</article></div>`;
+         ${ocrPane}`;
       bindImageTabs(box);
     }
     return;
