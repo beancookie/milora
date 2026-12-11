@@ -188,8 +188,12 @@ pub fn sync(cfg: &Config, store: &Store, cancel: &AtomicBool) -> std::io::Result
         if let Some(row) = existing.remove(&file.path) {
             if row.size == file.size && row.mtime == file.modified {
                 if row.status == "failed" {
-                    // 之前缺 OCR 模型、现在模型补上了：重试一次，其余失败保持跳过。
-                    if row.error_code != "ocrMissing" || !crate::ocr::ready(&ocr_dir) {
+                    // OCR 上线前图片会被记为 unsupported；模型补齐后 ocrMissing 也会重试。
+                    // ocrEmpty（图里没文字）保持跳过，避免每次索引都重复识别。
+                    let retry = crate::ocr::is_image(&file.ext)
+                        && (row.error_code == "unsupported"
+                            || (row.error_code == "ocrMissing" && crate::ocr::ready(&ocr_dir)));
+                    if !retry {
                         summary.skipped += 1;
                         continue;
                     }
