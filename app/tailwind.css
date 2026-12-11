@@ -268,12 +268,6 @@
     @apply pointer-events-none;
   }
 
-  /* 侧栏折叠 */
-  #sidebar[data-collapsed="true"] {
-    @apply hidden;
-  }
-
-  /* 知识库页的索引状态卡 */
   .index-card {
     @apply flex flex-col rounded-box border border-base-300 bg-base-100 p-2.5;
   }
@@ -423,6 +417,11 @@
   .corpus-group-count {
     @apply shrink-0 rounded-full bg-base-300/70 px-1.5 py-0.5 text-[9px] leading-none text-base-content/50;
   }
+}
+
+/* 侧栏折叠：放在 @layer 之外，避免被同一元素上的 `flex` 工具类覆盖。 */
+#sidebar[data-collapsed="true"] {
+  display: none;
 }
 
 /* 对话里的 Markdown 渲染 */
