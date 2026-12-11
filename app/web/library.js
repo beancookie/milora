@@ -543,12 +543,19 @@ function renderPreview() {
     if (file.kind === 'pdf') {
       box.innerHTML = `<iframe class="preview-frame" src="${esc(src)}" title="${esc(file.path)}"></iframe>`;
     } else {
-      const ocr = file.html
-        ? `<div class="mt-3 w-full"><div class="mb-1 text-[10px] uppercase tracking-wide text-base-content/45">${esc(
-            t('corpus.ocrText'),
-          )}</div><article class="preview-doc">${file.html}</article></div>`
-        : '';
-      box.innerHTML = `<img class="preview-image" src="${esc(src)}" alt="${esc(file.path)}" />${ocr}`;
+      const imagePane = `<div data-image-pane="image"><img class="preview-image" src="${esc(src)}" alt="${esc(file.path)}" /></div>`;
+      if (!file.html) {
+        box.innerHTML = imagePane;
+        return;
+      }
+      box.innerHTML =
+        `<div class="nav-tabs sticky top-0 z-10 mb-2" role="tablist">
+           <button type="button" class="nav-tab is-active" data-image-tab="image" role="tab">${esc(t('corpus.tabImage'))}</button>
+           <button type="button" class="nav-tab" data-image-tab="ocr" role="tab">${esc(t('corpus.tabOcr'))}</button>
+         </div>
+         ${imagePane}
+         <div data-image-pane="ocr" class="hidden"><article class="preview-doc">${file.html}</article></div>`;
+      bindImageTabs(box);
     }
     return;
   }
@@ -559,6 +566,26 @@ function renderPreview() {
        <button id="preview-open" type="button" class="source-open">${esc(t('corpus.open'))}</button>
      </div>`;
   $('preview-open').addEventListener('click', () => openFile(file.path));
+}
+
+/* 图片预览：原图 / 识别文字 两个页签 */
+function bindImageTabs(box) {
+  const tabs = Array.from(box.querySelectorAll('[data-image-tab]'));
+  const panes = Array.from(box.querySelectorAll('[data-image-pane]'));
+  const show = (name) => {
+    for (const tab of tabs) {
+      const active = tab.dataset.imageTab === name;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    for (const pane of panes) {
+      pane.classList.toggle('hidden', pane.dataset.imagePane !== name);
+    }
+  };
+  for (const tab of tabs) {
+    tab.setAttribute('aria-selected', tab.classList.contains('is-active') ? 'true' : 'false');
+    tab.addEventListener('click', () => show(tab.dataset.imageTab));
+  }
 }
 
 function openFile(path) {
