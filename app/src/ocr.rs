@@ -1,4 +1,4 @@
-//! 图片文字识别（OCR）：纯 Rust 引擎，PP-OCRv6 Tiny 模型。
+//! 图片文字识别（OCR）：纯 Rust 引擎，PP-OCRv6 Small 模型。
 //!
 //! 模型固定放在 `models/ocr/`，由 `det.mnn`、`rec.mnn`、`dict.txt` 三个文件组成。
 //! 引擎按需懒加载并常驻；模型缺失时返回 [`OcrError::Missing`]，绝不联网下载。
@@ -23,6 +23,9 @@ pub const IMAGE_EXT: &[&str] = &[
 pub const DET: &str = "det.mnn";
 pub const REC: &str = "rec.mnn";
 pub const DICT: &str = "dict.txt";
+
+/// 模型名称，写进派生 Markdown 的来源说明。
+pub const MODEL_NAME: &str = "PP-OCRv6 Small";
 
 /// 判断扩展名是否走 OCR。
 pub fn is_image(ext: &str) -> bool {
@@ -72,7 +75,7 @@ pub fn to_markdown(name: &str, text: &OcrText) -> String {
         name.trim()
     };
     format!(
-        "# {title}\n\n> OCR · PP-OCRv6 Tiny · {} 行\n\n{}\n",
+        "# {title}\n\n> OCR · {MODEL_NAME} · {} 行\n\n{}\n",
         text.lines,
         text.text.trim()
     )

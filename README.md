@@ -32,7 +32,7 @@ app/                      Rust + axum 本地 Web 应用（唯一入口）
   package.json            Tailwind 构建脚本
 kb/                       示例语料：项目说明、架构、FAQ、CSV（原始文档）
 models/                   GGUF 模型、OCR 模型与 PDFium 运行库
-  ocr/                    PaddleOCR PP-OCRv6 Tiny（det.mnn / rec.mnn / dict.txt）
+  ocr/                    PaddleOCR PP-OCRv6 Small（det.mnn / rec.mnn / dict.txt）
   pdfium/                 四平台 PDFium 动态库（见该目录 README）
 tools/llama.cpp/          llama-server.exe 等运行文件
 models.json               模型清单
@@ -170,7 +170,7 @@ cargo run --release --manifest-path app\Cargo.toml
 - **转换**：使用纯 Rust 的 [anydoc](https://github.com/firecrawl/anydoc)，支持 DOC/DOCX/ODT/RTF、
   PPT/PPTX、XLS/XLSX/XLSB/ODS、PDF、EPUB、CSV；Markdown/文本/JSON/HTML 和代码文件直接读取。
 - **图片识别**：`png/jpg/jpeg/webp/bmp/gif/tif/tiff/ico` 在转换阶段用内置 OCR 提取文字
-  （PaddleOCR PP-OCRv6 Tiny，纯 Rust 引擎），生成带标题和来源说明的 Markdown 后再进入索引。
+  （PaddleOCR PP-OCRv6 Small，纯 Rust 引擎），生成带标题和来源说明的 Markdown 后再进入索引。
   模型位于 `models\ocr\`，随仓库分发，全程离线。
 - **增量**：按「大小 + 修改时间」只转换新增或变化的文件；原文件删除或改名后，派生文件会自动清理。
 - **预览**：Markdown 在服务端渲染成 HTML（过滤原始 HTML 与链接，防止脚本注入）；PDF 用浏览器

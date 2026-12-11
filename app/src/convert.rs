@@ -13,7 +13,8 @@ use crate::pdf::Settings as PdfSettings;
 use crate::store::{DocRow, Store};
 
 /// 派生目录结构版本；变化时强制重新转换。
-const READY_VERSION: &str = "1";
+/// v2：OCR 模型升级为 PP-OCRv6 Small，重新生成图片 / 扫描版 PDF 的派生 Markdown。
+const READY_VERSION: &str = "2";
 /// 纯文本格式：原样输出。
 const PLAIN: &[&str] = &["md", "markdown", "txt", "text", "log", "rst", "adoc", "org", "tex"];
 /// 源码格式：放进带语言标记的代码块。
