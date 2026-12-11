@@ -65,6 +65,9 @@ pub struct FilePreview {
     /// `markdown` 预览的服务端渲染 HTML。
     pub html: String,
     pub truncated: bool,
+    /// 无法生成文字预览时的原因码（如 `needsOcr`、`pdfOcrMissing`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// 导入失败的原因，文案按界面语言输出。
@@ -281,18 +284,12 @@ pub fn preview_file(
             kind: "image".into(),
             html,
             truncated: false,
+            error: None,
         });
     }
 
     let derived = crate::convert::derived_path(&cfg.index_dir, Path::new(&path));
-    match crate::convert::ensure_text(
-        store,
-        &path,
-        &target,
-        &derived,
-        &ext,
-        &cfg.ocr_dir(),
-    ) {
+    match crate::convert::ensure_text(store, &path, &target, &derived, &ext) {
         Ok(markdown) => {
             let (html, truncated) = render_markdown(&markdown);
             Ok(FilePreview {
@@ -303,11 +300,13 @@ pub fn preview_file(
                 kind: "markdown".into(),
                 html,
                 truncated,
+                error: None,
             })
         }
-        Err(_) => {
-            // 扫描件或无法提取文字的 PDF 交给浏览器原生查看器。
-            let kind = if ext == "pdf" { "pdf" } else { "binary" };
+        Err(error) => {
+            // 扫描件或无法提取文字的 PDF 交给浏览器原生查看器，并附带原因码。
+            let is_pdf = ext == "pdf";
+            let kind = if is_pdf { "pdf" } else { "binary" };
             Ok(FilePreview {
                 path,
                 size,
@@ -316,6 +315,11 @@ pub fn preview_file(
                 kind: kind.into(),
                 html: String::new(),
                 truncated: false,
+                error: if is_pdf {
+                    Some(error.code().to_string())
+                } else {
+                    None
+                },
             })
         }
     }

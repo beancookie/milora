@@ -35,6 +35,16 @@ top_k = 3
 snippet_chars = 800
 history_limit = 6
 
+# --- 扫描版 PDF 识别（离线）---
+# 打开后，没有文字层的 PDF 会逐页渲染并 OCR；文字 PDF 不受影响。
+pdf_ocr = true
+# 渲染分辨率（96–300 DPI）；越高越清晰、越慢、越占内存。
+pdf_ocr_dpi = 180
+# 单个 PDF 最多识别多少页；0 表示不限制。
+pdf_ocr_max_pages = 200
+# 显式指定 PDFium 动态库；留空时按平台自动找 models/pdfium/<平台>/。
+# pdfium_lib = "models/pdfium/win-x64/pdfium.dll"
+
 # --- 生成 ---
 threads = 6
 

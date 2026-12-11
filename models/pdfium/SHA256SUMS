@@ -1,0 +1,4 @@
+2132a56ef078b6f27ba38849ac7ea13cac80f808e9f054dc5a8450075397a393  linux-x64/libpdfium.so
+fa68216ccec6dbdd3b9f46d7a8c921ebfdf942dd542c8f816738b87fcd0018b8  mac-arm64/libpdfium.dylib
+8e88cab152d9ea18c1d59135ecfca2e3235ddb896c1c564cd720f9a6f08c67fc  mac-x64/libpdfium.dylib
+b9324fe77556753e24443b8ff1d03b39a3aa01ccd6e56e7debb82922438e8965  win-x64/pdfium.dll

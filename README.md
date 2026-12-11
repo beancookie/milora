@@ -21,6 +21,7 @@ app/                      Rust + axum 本地 Web 应用（唯一入口）
     control.rs            模型切换 / 下载编排
     index.rs              调用 xerj autoindex 并上报进度
     convert.rs            文档转 Markdown（anydoc），维护派生目录
+    pdf.rs                扫描版 PDF 逐页渲染与 OCR（PDFium + rusto）
     import.rs             导入文本 / 文件 / 目录到 kb\（保留相对路径）
     i18n.rs               中英文案
     models.rs             models.json 与 GGUF 下载
@@ -30,7 +31,9 @@ app/                      Rust + axum 本地 Web 应用（唯一入口）
   tailwind.css            Tailwind + daisyUI 源样式
   package.json            Tailwind 构建脚本
 kb/                       示例语料：项目说明、架构、FAQ、CSV（原始文档）
-models/                   GGUF 模型文件
+models/                   GGUF 模型、OCR 模型与 PDFium 运行库
+  ocr/                    PaddleOCR PP-OCRv6 Tiny（det.mnn / rec.mnn / dict.txt）
+  pdfium/                 四平台 PDFium 动态库（见该目录 README）
 tools/llama.cpp/          llama-server.exe 等运行文件
 models.json               模型清单
 kb.toml.example           应用配置示例（复制为 kb.toml 后生效）
@@ -175,9 +178,11 @@ cargo run --release --manifest-path app\Cargo.toml
   「用系统程序打开」。
 - **索引**：xerj 的语料根改为 `.kb-data\markdown\`，因此整个索引只包含 Markdown，不再受 CSV
   列类型推断、Office 二进制解析差异影响。搜索命中回显时会去掉派生后缀，还原成原始文件路径。
-- **PDF 限制**：扫描版 PDF 没有可提取文字，anydoc 会返回 `NeedsOcr`。这类文件不生成 Markdown
-  （也不进入索引），预览仍回退到原生查看器；加密或损坏的文档会跳过并在索引警告里列出。
-  扫描版 PDF 的 OCR 尚未支持，需要时请先转成图片再导入。
+- **扫描版 PDF**：先用 anydoc 抽取文字层；没有文字或含扫描页的 PDF 会按页交给 PDFium
+  渲染成图片，再用同一个 OCR 引擎识别，最后拼成带页码的 Markdown 进入索引。文字层优先，
+  只有扫描页 / 缺文字页才识别；页面图片只在内存里，不落到 `kb\`。预览不会现场阻塞识别，
+  扫描件会提示「待识别 / 识别中」并先显示原文，索引完成后即可看到文字版。加密、损坏或超过
+  页数上限的 PDF 会跳过并在索引警告里列出。
 
 派生目录和清单都可以删除；下次索引会重新生成。首次升级到该结构时会自动全量转换并重建一次索引。
 
@@ -210,6 +215,10 @@ cargo run --release --manifest-path app\Cargo.toml
 | `snippet_chars` | `800` | 单个片段截断长度 |
 | `history_limit` | `6` | 提示词里保留的历史消息条数 |
 | `facts_model_dir` | 自动探测 | xerj facts 模型目录；填 `none` 表示不传 |
+| `pdf_ocr` | `true` | 是否对扫描版 PDF 执行离线 OCR |
+| `pdf_ocr_dpi` | `180` | PDF 渲染分辨率（限制在 96–300） |
+| `pdf_ocr_max_pages` | `200` | 单个 PDF 最多识别的页数；`0` 表示不限制 |
+| `pdfium_lib` | 自动查找 | PDFium 动态库文件或目录 |
 
 ## 模型清单
 
@@ -302,9 +311,11 @@ PowerPoint、EPUB、HTML、JSON 和常见代码文件；图片先经 OCR 提取�
 清理状态再重新写入。
 
 **某些 PDF 没进索引**
-扫描版 PDF 没有文字层，anydoc 无法提取正文，会返回 `NeedsOcr` 并跳过该文件；预览仍可用
-浏览器原生查看器打开。需要检索时请先把页面导出为图片再导入，或先用 OCR 工具生成带文字层的
-PDF。加密或损坏的文档也会被跳过，具体原因见 **知识库** 页的索引警告。
+扫描版 PDF 会在后台逐页识别，页数多时需要几分钟；识别完成前预览显示「待识别」并先展示原文。
+如果提示「PDF 识别组件缺失」，确认 `models\pdfium\<平台>\` 与 `models\ocr\` 都存在
+（`--selftest` 会分别打印 `pdfium` 和 `ocr` 状态）。加密、损坏、超过 `pdf_ocr_max_pages`
+或整本没有文字的 PDF 会被跳过，具体原因见 **知识库** 页的索引警告；补回组件后重新索引会
+自动重试之前失败的扫描件。
 
 **图片提示「识别模型缺失」**
 确认 `models\ocr\` 下有 `det.mnn`、`rec.mnn`、`dict.txt` 三个文件（可用 `SHA256SUMS` 校验）。
@@ -323,13 +334,15 @@ PDF。加密或损坏的文档也会被跳过，具体原因见 **知识库** �
 
 会打印项目路径、可执行文件、Web 资源、OCR 模型和模型清单，不启动任何进程。
 
-单独验证图片识别（不启动 Web 服务）：
+单独验证 OCR（图片或扫描版 PDF，不启动 Web 服务）：
 
 ```powershell
 .\app\target\release\milora.exe --ocr .\screenshot.png
+.\app\target\release\milora.exe --ocr .\扫描件.pdf
 ```
 
 ## 许可
 
 应用代码随项目分发。各模型的许可见 `models.json` 中的 `note` 字段（均为 Apache-2.0）。
 图片 OCR 模型位于 `models/ocr/`，来源与许可见 `models/ocr/README.md`。
+PDFium 运行库位于 `models/pdfium/`，来源、版本与许可见该目录的 `README.md`。

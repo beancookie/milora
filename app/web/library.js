@@ -34,6 +34,32 @@ function pendingFile(file) {
   return file.modified > index.finished_at;
 }
 
+/** 转换失败码 → 树行徽标文案；未知码回落到「转换失败」。 */
+function statusText(error) {
+  const key = `corpus.status.${error}`;
+  const text = t(key);
+  return text === key ? t('corpus.status.failed') : text;
+}
+
+/** 扫描版 PDF 预览提示；`needsOcr` 表示后台还在识别。 */
+function pdfNote(error) {
+  switch (error) {
+    case 'pdfOcrMissing':
+      return t('corpus.pdfMissing');
+    case 'pdfTooManyPages':
+      return t('corpus.pdfTooMany');
+    case 'pdfLocked':
+      return t('corpus.pdfLocked');
+    case 'pdfOcrEmpty':
+    case 'pdfOcrFailed':
+      return t('corpus.pdfFailed');
+    case 'pdfCorrupt':
+      return t('corpus.pdfCorrupt');
+    default:
+      return t('corpus.pdfPending');
+  }
+}
+
 function renderStatus() {
   const snap = state.snap;
   if (!snap) return;
@@ -471,6 +497,9 @@ function fileRow(file, label, tree) {
   row.dataset.readonly = String(Boolean(file.readonly));
   row.title = file.path;
   const pending = pendingFile(file);
+  const status = file.error
+    ? ` · <span class="text-warning">${esc(statusText(file.error))}</span>`
+    : '';
   const icon = tree ? `<span class="tree-file-icon">${ICON_FILE}</span>` : '';
   const readonlyBadge = file.readonly
     ? ` · <span class="text-base-content/40">${esc(t('watch.readonly'))}</span>`
@@ -486,7 +515,7 @@ function fileRow(file, label, tree) {
        <span class="corpus-title">${icon}<span class="corpus-name">${esc(label)}</span></span>
        <span class="corpus-meta">${fmtSize(file.size)} · ${fmtTime(file.modified)}${
          pending ? ` · <span class="text-warning">${esc(t('corpus.pending'))}</span>` : ''
-       }${readonlyBadge}</span>
+       }${status}${readonlyBadge}</span>
      </button>
      <div class="corpus-actions">
        <button type="button" class="corpus-action" data-act="open">${esc(t('corpus.open'))}</button>
@@ -548,7 +577,10 @@ function renderPreview() {
   if (file.kind === 'pdf' || file.kind === 'image') {
     const src = `/api/corpus/raw?path=${encodeURIComponent(file.path)}`;
     if (file.kind === 'pdf') {
-      box.innerHTML = `<iframe class="preview-frame" src="${esc(src)}" title="${esc(file.path)}"></iframe>`;
+      const note = file.error
+        ? `<div class="mb-2 text-[10px] text-warning">${esc(pdfNote(file.error))}</div>`
+        : '';
+      box.innerHTML = `${note}<iframe class="preview-frame" src="${esc(src)}" title="${esc(file.path)}"></iframe>`;
     } else {
       const imagePane = `<div data-image-pane="image"><img class="preview-image" src="${esc(src)}" alt="${esc(file.path)}" /></div>`;
       // 即使还没识别出文字，也保留页签，避免用户以为页签被移除了。

@@ -12,8 +12,11 @@ axum = "0.8"
 chardetng = "1.0.0"
 encoding_rs = "0.8.44"
 futures = "0.3"
+firecrawl-pdfium = "0.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
 mime_guess = "2"
 notify = "8"
+pdf-inspector = "1.27.2"
 pulldown-cmark = "0.13.6"
 rfd = { version = "0.15", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }

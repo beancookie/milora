@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use crate::config::Config;
+use crate::pdf::Settings as PdfSettings;
 use crate::store::{DocRow, Store};
 
 /// 派生目录结构版本；变化时强制重新转换。
@@ -37,6 +38,20 @@ pub enum ConvertError {
     OcrEmpty,
     /// 图片 OCR 引擎出错。
     OcrFailed,
+    /// PDF 识别组件（PDFium 或 OCR 模型）缺失。
+    PdfOcrMissing,
+    /// PDF 所有页都没有识别到文字。
+    PdfOcrEmpty,
+    /// PDF 渲染或识别失败。
+    PdfOcrFailed,
+    /// PDF 超过单文件页数上限。
+    PdfTooManyPages,
+    /// PDF 已加密。
+    PdfLocked,
+    /// PDF 结构损坏。
+    PdfCorrupt,
+    /// 用户取消。
+    Cancelled,
     /// 不支持的格式。
     Unsupported,
     /// 加密文档。
@@ -56,6 +71,13 @@ impl ConvertError {
             Self::OcrMissing => "ocrMissing",
             Self::OcrEmpty => "ocrEmpty",
             Self::OcrFailed => "ocrFailed",
+            Self::PdfOcrMissing => "pdfOcrMissing",
+            Self::PdfOcrEmpty => "pdfOcrEmpty",
+            Self::PdfOcrFailed => "pdfOcrFailed",
+            Self::PdfTooManyPages => "pdfTooManyPages",
+            Self::PdfLocked => "pdfLocked",
+            Self::PdfCorrupt => "pdfCorrupt",
+            Self::Cancelled => "cancelled",
             Self::Unsupported => "unsupported",
             Self::Encrypted => "encrypted",
             Self::Malformed => "malformed",
@@ -156,7 +178,12 @@ pub fn reset(cfg: &Config, store: &Store) {
 /// 增量同步：只转换新增/变化的文件，清理原文件已删除的记录。
 ///
 /// `cancel` 在每处理一个文件前检查；取消后只提交已完成的转换，不清理未扫描到的记录。
-pub fn sync(cfg: &Config, store: &Store, cancel: &AtomicBool) -> std::io::Result<Summary> {
+pub fn sync(
+    cfg: &Config,
+    store: &Store,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(&str, usize, usize),
+) -> std::io::Result<Summary> {
     std::fs::create_dir_all(&cfg.index_dir)?;
     let ocr_dir = cfg.ocr_dir();
     let roots = crate::corpus::roots(cfg, store);
@@ -188,11 +215,23 @@ pub fn sync(cfg: &Config, store: &Store, cancel: &AtomicBool) -> std::io::Result
         if let Some(row) = existing.remove(&file.path) {
             if row.size == file.size && row.mtime == file.modified {
                 if row.status == "failed" {
-                    // OCR 上线前图片会被记为 unsupported；模型补齐后 ocrMissing 也会重试。
+                    // 图片：OCR 上线前会被记为 unsupported；模型补齐后 ocrMissing 也重试。
                     // ocrEmpty（图里没文字）保持跳过，避免每次索引都重复识别。
-                    let retry = crate::ocr::is_image(&file.ext)
-                        && (row.error_code == "unsupported"
-                            || (row.error_code == "ocrMissing" && crate::ocr::ready(&ocr_dir)));
+                    let is_image = crate::ocr::is_image(&file.ext);
+                    let is_pdf = file.ext.eq_ignore_ascii_case("pdf");
+                    let retry = if is_image {
+                        row.error_code == "unsupported"
+                            || (row.error_code == "ocrMissing" && crate::ocr::ready(&ocr_dir))
+                    } else if is_pdf && cfg.pdf_ocr {
+                        // 扫描版 PDF：组件补齐后重试历史失败；空文字 / 超页数 /
+                        // 加密 / 损坏不反复重试。
+                        matches!(
+                            row.error_code.as_str(),
+                            "unsupported" | "needsOcr" | "pdfOcrMissing"
+                        )
+                    } else {
+                        false
+                    };
                     if !retry {
                         summary.skipped += 1;
                         continue;
@@ -204,11 +243,18 @@ pub fn sync(cfg: &Config, store: &Store, cancel: &AtomicBool) -> std::io::Result
             }
         }
 
-        match convert_file(&file.absolute, &dest, &ocr_dir) {
+        let file_name = file.display.clone();
+        let mut on_page = |done: usize, total: usize| progress(&file_name, done, total);
+        match convert_file(cfg, &file.absolute, &dest, cancel, &mut on_page) {
             Ok(()) => {
                 upserts.push(DocRow::ok(&file.path, file.size, file.modified));
                 summary.ok += 1;
                 summary.converted += 1;
+            }
+            Err(ConvertError::Cancelled) => {
+                // 用户取消：不记为失败，保留原记录。
+                cancelled = true;
+                break;
             }
             Err(error) => {
                 let _ = std::fs::remove_file(&dest);
@@ -319,19 +365,54 @@ fn cleanup_derived(cfg: &Config, seen: &HashSet<String>) -> usize {
     removed
 }
 
-fn convert_file(source: &Path, dest: &Path, ocr_dir: &Path) -> Result<(), ConvertError> {
+/// 转换所需的运行环境。
+struct Env<'a> {
+    /// OCR 模型目录；`None` 表示不允许 OCR（预览 / 测试）。
+    ocr_dir: Option<&'a Path>,
+    /// PDF 识别配置；`None` 表示只取文字层，不现场 OCR。
+    pdf: Option<&'a PdfSettings<'a>>,
+    /// 取消标志。
+    cancel: Option<&'a AtomicBool>,
+}
+
+/// 没有取消标志时的占位（永不取消）。
+static NEVER_CANCEL: AtomicBool = AtomicBool::new(false);
+
+fn convert_file(
+    cfg: &Config,
+    source: &Path,
+    dest: &Path,
+    cancel: &AtomicBool,
+    on_page: &mut dyn FnMut(usize, usize),
+) -> Result<(), ConvertError> {
     let bytes = std::fs::read(source).map_err(|_| ConvertError::Io)?;
-    let ext = source
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let ext = file_ext(source);
     let name = display_name(source);
-    let text = convert_bytes_with(&bytes, &ext, &name, Some(ocr_dir))?;
+    let ocr_dir = cfg.ocr_dir();
+    let pdfium = cfg.pdfium_lib();
+    let settings = PdfSettings {
+        ocr_dir: &ocr_dir,
+        dpi: cfg.pdf_ocr_dpi,
+        max_pages: cfg.pdf_ocr_max_pages,
+        pdfium_lib: pdfium.as_deref(),
+    };
+    let env = Env {
+        ocr_dir: Some(&ocr_dir),
+        pdf: cfg.pdf_ocr.then_some(&settings),
+        cancel: Some(cancel),
+    };
+    let text = convert_bytes_with(&bytes, &ext, &name, &env, on_page)?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|_| ConvertError::Io)?;
     }
     std::fs::write(dest, text).map_err(|_| ConvertError::Io)
+}
+
+fn file_ext(path: &Path) -> String {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 
 /// 预览用：派生文件比原图新时直接返回，不触发 OCR。
@@ -354,6 +435,8 @@ fn display_name(source: &Path) -> String {
 
 /// 预览用：读取派生 Markdown；缺失或过期时按需转换并写回。
 ///
+/// 预览只抽取文字层，绝不现场 OCR：扫描版 PDF 会立即返回 [`ConvertError::Ocr`]，
+/// 由前端提示并回退到原生查看器，避免点开就卡住一两分钟。
 /// 同时把结果登记到 `documents`，这样预览按需生成的文件在原始文件被删除后
 /// 也能被下一次同步识别出来。
 pub fn ensure_text(
@@ -362,7 +445,6 @@ pub fn ensure_text(
     original: &Path,
     derived: &Path,
     ext: &str,
-    ocr_dir: &Path,
 ) -> Result<String, ConvertError> {
     if is_fresh(original, derived) {
         if let Ok(text) = std::fs::read_to_string(derived) {
@@ -373,7 +455,12 @@ pub fn ensure_text(
         }
     }
     let bytes = std::fs::read(original).map_err(|_| ConvertError::Io)?;
-    match convert_bytes_with(&bytes, ext, &display_name(original), Some(ocr_dir)) {
+    let env = Env {
+        ocr_dir: None,
+        pdf: None,
+        cancel: None,
+    };
+    match convert_bytes_with(&bytes, ext, &display_name(original), &env, &mut |_, _| {}) {
         Ok(text) => {
             if let Some(parent) = derived.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -387,8 +474,17 @@ pub fn ensure_text(
             Ok(text)
         }
         Err(error) => {
-            if let Some((size, mtime)) = file_stamp(original) {
-                store.upsert_document(&DocRow::failed(relative, size, mtime, error.code()));
+            // 预览只做快速判断，不能覆盖后台同步写下的具体失败码（例如
+            // pdfOcrEmpty）。否则每次打开预览都会把「不重试」改成
+            // 「needsOcr」，下次同步又白跑一遍识别。
+            let failed_before = store
+                .documents()
+                .get(relative)
+                .is_some_and(|row| row.status == "failed");
+            if !failed_before {
+                if let Some((size, mtime)) = file_stamp(original) {
+                    store.upsert_document(&DocRow::failed(relative, size, mtime, error.code()));
+                }
             }
             Err(error)
         }
@@ -420,18 +516,24 @@ fn is_fresh(original: &Path, derived: &Path) -> bool {
 /// 只用于测试与非图片格式；图片需要 OCR 模型目录，请走 [`convert_bytes_with`]。
 #[cfg(test)]
 pub fn convert_bytes(bytes: &[u8], ext: &str) -> Result<String, ConvertError> {
-    convert_bytes_with(bytes, ext, "", None)
+    let env = Env {
+        ocr_dir: None,
+        pdf: None,
+        cancel: None,
+    };
+    convert_bytes_with(bytes, ext, "", &env, &mut |_, _| {})
 }
 
 fn convert_bytes_with(
     bytes: &[u8],
     ext: &str,
     name: &str,
-    ocr_dir: Option<&Path>,
+    env: &Env<'_>,
+    on_page: &mut dyn FnMut(usize, usize),
 ) -> Result<String, ConvertError> {
     let ext = ext.to_ascii_lowercase();
     if crate::ocr::is_image(&ext) {
-        let Some(dir) = ocr_dir else {
+        let Some(dir) = env.ocr_dir else {
             return Err(ConvertError::Unsupported);
         };
         let text = crate::ocr::recognize(dir, bytes)?;
@@ -467,11 +569,42 @@ fn convert_bytes_with(
     }
 
     let format = anydoc::Format::from_extension(&ext);
-    let markdown = anydoc::to_markdown_bytes(bytes, format).map_err(ConvertError::from)?;
-    if markdown.trim().is_empty() {
-        return Err(ConvertError::Malformed);
+    match anydoc::to_markdown_bytes(bytes, format) {
+        Ok(markdown) if !markdown.trim().is_empty() => Ok(markdown),
+        // 扫描版 PDF：文字层为空或需要 OCR 时改走 pdf-inspector。
+        Ok(_) if ext == "pdf" => pdf_fallback(bytes, name, env, on_page, ConvertError::Ocr),
+        Ok(_) => Err(ConvertError::Malformed),
+        Err(anydoc::ConvertError::NeedsOcr { .. }) if ext == "pdf" => {
+            pdf_fallback(bytes, name, env, on_page, ConvertError::Ocr)
+        }
+        // 损坏或不是 PDF 时也走统一分流，交给 PDFium 给出更具体的 pdfCorrupt。
+        Err(anydoc::ConvertError::Malformed { .. }) if ext == "pdf" => {
+            pdf_fallback(bytes, name, env, on_page, ConvertError::PdfCorrupt)
+        }
+        Err(anydoc::ConvertError::Unsupported(_)) if ext == "pdf" => {
+            pdf_fallback(bytes, name, env, on_page, ConvertError::Unsupported)
+        }
+        Err(anydoc::ConvertError::Encrypted) if ext == "pdf" => Err(ConvertError::PdfLocked),
+        Err(error) => Err(error.into()),
     }
-    Ok(markdown)
+}
+
+/// PDF 需要 OCR 时的分流：后台索引执行识别，预览只提示、不阻塞。
+///
+/// `preview_error` 是预览（不现场 OCR）时返回的原因码；扫描页是
+/// [`ConvertError::Ocr`]，损坏文件是 [`ConvertError::PdfCorrupt`]。
+fn pdf_fallback(
+    bytes: &[u8],
+    name: &str,
+    env: &Env<'_>,
+    on_page: &mut dyn FnMut(usize, usize),
+    preview_error: ConvertError,
+) -> Result<String, ConvertError> {
+    let Some(settings) = env.pdf else {
+        return Err(preview_error);
+    };
+    let cancel = env.cancel.unwrap_or(&NEVER_CANCEL);
+    crate::pdf::convert(bytes, name, settings, cancel, on_page)
 }
 
 /// 探测编码并解码（优先 UTF-8，其次 GBK 等）。

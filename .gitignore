@@ -25,9 +25,10 @@ pnpm-debug.log*
 # llama-server / xerj / autoindex 日志（含 app/.tmp）
 .tmp/
 *.log
-# 下载的 GGUF 模型（可由界面重新下载）；OCR 模型随仓库分发
+# 下载的 GGUF 模型（可由界面重新下载）；OCR 模型与 PDFium 随仓库分发
 /models/*
 !/models/ocr/
+!/models/pdfium/
 # llama.cpp 运行文件，按 README 自行解压（只跟踪版本说明）
 /tools/*
 !/tools/README.md

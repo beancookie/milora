@@ -11,6 +11,7 @@ mod index;
 mod models;
 mod net;
 mod ocr;
+mod pdf;
 mod process;
 mod rag;
 mod state;
@@ -88,6 +89,13 @@ fn selftest() -> i32 {
         exists(ocr::ready(&cfg.ocr_dir())),
         rusto::version()
     );
+    match cfg.pdfium_lib() {
+        Some(path) => println!("pdfium      = ok ({})", path.display()),
+        None => println!(
+            "pdfium      = missing (expected {})",
+            crate::pdf::platform_lib(&cfg).display()
+        ),
+    }
     println!("xerj_exe    = {} ({})", cfg.xerj_exe.display(), exists(cfg.xerj_exe.is_file()));
     println!(
         "llama_exe   = {} ({})",
@@ -163,7 +171,7 @@ fn flag_value(name: &str) -> Option<String> {
     None
 }
 
-/// 离线 OCR 诊断：识别一张图片并打印文字，不启动 Web 服务。
+/// 离线 OCR 诊断：识别图片或扫描版 PDF 并打印文字，不启动 Web 服务。
 fn ocr_test(path: &str) -> i32 {
     let cfg = config::load(config::find_root());
     let dir = cfg.ocr_dir();
@@ -180,10 +188,18 @@ fn ocr_test(path: &str) -> i32 {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) => {
-            eprintln!("读取图片失败：{error}");
+            eprintln!("读取文件失败：{error}");
             return 1;
         }
     };
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext == "pdf" {
+        return pdf_test(&cfg, path, &bytes);
+    }
     match ocr::recognize(&dir, &bytes) {
         Ok(text) => {
             println!("{} 行", text.lines);
@@ -196,6 +212,36 @@ fn ocr_test(path: &str) -> i32 {
         }
         Err(error) => {
             eprintln!("识别失败：{error:?}");
+            1
+        }
+    }
+}
+
+/// `--ocr` 的 PDF 分支：走与索引相同的逐页识别流程。
+fn pdf_test(cfg: &config::Config, path: &str, bytes: &[u8]) -> i32 {
+    let ocr_dir = cfg.ocr_dir();
+    let pdfium = cfg.pdfium_lib();
+    let settings = crate::pdf::Settings {
+        ocr_dir: &ocr_dir,
+        dpi: cfg.pdf_ocr_dpi,
+        max_pages: cfg.pdf_ocr_max_pages,
+        pdfium_lib: pdfium.as_deref(),
+    };
+    let name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("test.pdf")
+        .to_string();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    match crate::pdf::convert(bytes, &name, &settings, &cancel, &mut |done, total| {
+        eprintln!("第 {done}/{total} 页");
+    }) {
+        Ok(markdown) => {
+            println!("{markdown}");
+            0
+        }
+        Err(error) => {
+            eprintln!("识别失败：{}", error.code());
             1
         }
     }

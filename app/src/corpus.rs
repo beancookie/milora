@@ -63,6 +63,12 @@ pub struct CorpusFile {
     pub link_id: i64,
     /// 关联目录内的文件为只读。
     pub readonly: bool,
+    /// 转换状态：为空表示正常；`failed` 表示上次转换失败。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// 失败错误码（`needsOcr`、`pdfOcrMissing`、`ocrEmpty` 等）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     /// 真实绝对路径；不发给前端。
     #[serde(skip)]
     pub absolute: PathBuf,
@@ -161,7 +167,18 @@ pub fn resolve(cfg: &Config, store: &Store, virtual_path: &str) -> Option<(Strin
 
 /// 递归列出所有可用根目录下的文件。
 pub fn list_files(cfg: &Config, store: &Store) -> Vec<CorpusFile> {
-    list_from(&roots(cfg, store))
+    let mut files = list_from(&roots(cfg, store));
+    // 把「上次转换失败」的状态带出去，供树行显示待识别 / 失败徽标。
+    let documents = store.documents();
+    for file in &mut files {
+        if let Some(row) = documents.get(&file.path) {
+            if row.status == "failed" && !row.error_code.is_empty() {
+                file.status = Some("failed".to_string());
+                file.error = Some(row.error_code.clone());
+            }
+        }
+    }
+    files
 }
 
 /// 使用给定的根目录列表扫描，供同步流程复用。
@@ -211,6 +228,8 @@ fn collect_files(root: &Root, dir: &Path, out: &mut Vec<CorpusFile>) {
                 source: if root.local() { "local" } else { "linked" }.to_string(),
                 link_id: root.id,
                 readonly: !root.local(),
+                status: None,
+                error: None,
                 absolute: path,
             });
         }

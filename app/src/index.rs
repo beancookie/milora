@@ -206,8 +206,12 @@ async fn run(state: Shared, rebuild: bool, cancel: Arc<Notify>, cancel_flag: Arc
     let sync_cfg = cfg.clone();
     let store = state.store.clone();
     let sync_cancel = cancel_flag.clone();
+    let progress_state = state.clone();
+    let progress = move |name: &str, done: usize, total: usize| {
+        set_pdf_progress(&progress_state, lang, name, done, total);
+    };
     let summary = match tokio::task::spawn_blocking(move || {
-        crate::convert::sync(&sync_cfg, &store, &sync_cancel)
+        crate::convert::sync(&sync_cfg, &store, &sync_cancel, &progress)
     })
     .await
     {
@@ -485,6 +489,16 @@ fn push_line(state: &Shared, line: &str) {
     }
 }
 
+/// 转换阶段每识别完一页 PDF，刷新一次阶段提示。
+fn set_pdf_progress(state: &Shared, lang: Lang, name: &str, done: usize, total: usize) {
+    let mut inner = state.inner();
+    inner.index.phase = tr(
+        lang,
+        format!("识别 PDF：{name} 第 {done}/{total} 页"),
+        format!("Recognizing PDF: {name} page {done}/{total}"),
+    );
+}
+
 fn push_failure(state: &Shared, lang: Lang, failure: &crate::convert::Failure) {
     let text = match failure.code {
         "needsOcr" => tr(
@@ -506,6 +520,36 @@ fn push_failure(state: &Shared, lang: Lang, failure: &crate::convert::Failure) {
             lang,
             "图片识别失败，已跳过",
             "Image OCR failed; skipped",
+        ),
+        "pdfOcrMissing" => tr(
+            lang,
+            "PDF 识别组件缺失（models/pdfium 或 models/ocr），已跳过",
+            "PDF OCR is unavailable (models/pdfium or models/ocr is missing); skipped",
+        ),
+        "pdfOcrEmpty" => tr(
+            lang,
+            "PDF 没有识别到文字，已保留原文件",
+            "No text was recognized in the PDF; the original is kept",
+        ),
+        "pdfOcrFailed" => tr(
+            lang,
+            "PDF 识别失败，可稍后重试",
+            "PDF OCR failed; try again later",
+        ),
+        "pdfTooManyPages" => tr(
+            lang,
+            "PDF 页数超过识别上限（pdf_ocr_max_pages），已跳过",
+            "The PDF exceeds the OCR page limit (pdf_ocr_max_pages); skipped",
+        ),
+        "pdfLocked" => tr(
+            lang,
+            "PDF 已加密，无法识别，已跳过",
+            "The PDF is encrypted and was skipped",
+        ),
+        "pdfCorrupt" => tr(
+            lang,
+            "PDF 结构损坏，无法识别，已跳过",
+            "The PDF is corrupt and was skipped",
         ),
         "encrypted" => tr(lang, "加密文档无法转换，已跳过", "Encrypted document was skipped"),
         "unsupported" => tr(lang, "格式不支持转换，已跳过", "Unsupported format was skipped"),
