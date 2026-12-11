@@ -83,6 +83,12 @@ pub async fn post_index_cancel(State(shared): State<Shared>) -> Json<Value> {
     Json(json!({ "ok": true, "cancelled": cancelled }))
 }
 
+/// 退出应用：停止 xerj / llama-server，并移除托盘图标。
+pub async fn post_shutdown(State(shared): State<Shared>) -> Json<Value> {
+    shared.request_quit();
+    Json(json!({ "ok": true }))
+}
+
 pub async fn get_corpus(State(shared): State<Shared>) -> Json<Value> {
     let files = crate::corpus::list_files(&shared.cfg, &shared.store);
     Json(json!({ "ok": true, "files": files }))

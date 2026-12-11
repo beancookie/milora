@@ -64,6 +64,42 @@ pub fn select_model(state: Shared, id: String) -> Result<String, String> {
 }
 
 fn start_download(state: Shared, model: ModelDef) {
+    spawn_download(state, model, None);
+}
+
+/// 首次启动（默认模型还没下载）时自动开始下载，避免安装后一直停在“模型启动中”。
+///
+/// 只自动尝试一次，结果写进设置表；失败后用户仍可在模型菜单里手动重试。
+pub fn auto_download(state: Shared) {
+    if state.inner().adopted_llama {
+        return;
+    }
+    let id = state.registry.default_id();
+    let Some(model) = state.registry.find(&id).cloned() else {
+        return;
+    };
+    if model.installed(&state.cfg.models_dir) {
+        return;
+    }
+    if state.store.setting("firstrun.model_download").is_some() {
+        return;
+    }
+    state.store.set_setting("firstrun.model_download", "1");
+    let notice = Notice::new(
+        format!(
+            "首次启动：正在下载默认模型 {}（约 774 MB），完成后会自动加载",
+            model.name
+        ),
+        format!(
+            "First run: downloading the default model {} (about 774 MB); it will load automatically when done",
+            model.name
+        ),
+        false,
+    );
+    spawn_download(state, model, Some(notice));
+}
+
+fn spawn_download(state: Shared, model: ModelDef, notice: Option<Notice>) {
     tokio::spawn(async move {
         {
             let mut inner = state.inner();
@@ -72,7 +108,7 @@ fn start_download(state: Shared, model: ModelDef) {
             }
             inner.downloads.insert(model.id.clone(), 0.0);
             inner.pending_switch = Some(model.id.clone());
-            inner.notice = None;
+            inner.notice = notice;
         }
 
         let client = reqwest::Client::new();

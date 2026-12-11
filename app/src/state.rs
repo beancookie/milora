@@ -171,6 +171,8 @@ pub struct AppState {
     pub cfg: Config,
     pub registry: Registry,
     pub store: Arc<Store>,
+    /// 请求主循环退出（HTTP `/api/shutdown` 或托盘菜单）。
+    pub quit: Arc<tokio::sync::Notify>,
     inner: Mutex<Inner>,
     /// 文件系统监听器；新增/移除关联目录时重建。
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
@@ -227,9 +229,15 @@ impl AppState {
             cfg,
             registry,
             store: Arc::new(store),
+            quit: Arc::new(tokio::sync::Notify::new()),
             inner: Mutex::new(inner),
             watcher: Mutex::new(None),
         })
+    }
+
+    /// 请求主循环尽快退出；会唤醒托盘/HTTP 触发的关闭流程。
+    pub fn request_quit(&self) {
+        self.quit.notify_one();
     }
 
     /// 取锁；被毒化时也能继续使用。

@@ -225,6 +225,9 @@ const KB = (() => {
     zh: {
       'app.title': 'Milora 知识库',
       'app.subtitle': '私有文档问答 · 完全离线',
+      'app.quitTitle': '退出 Milora',
+      'app.quitBody': '退出后本地服务会停止，确定退出吗？',
+      'app.quitDone': 'Milora 已退出，可以关闭此页面。',
       'library.title': 'Milora 知识库',
       'library.subtitle': '浏览资料，维护知识库',
       'nav.chat': '对话',
@@ -244,6 +247,7 @@ const KB = (() => {
       'chat.connecting': '正在连接本地服务…',
       'chat.xerj': '检索服务初始化中…',
       'chat.llama': '本地模型启动中…',
+      'chat.downloadingModel': '正在下载本地模型，完成后会自动加载…',
       'chat.switching': '正在切换模型…',
       'chat.rebuild': '知识库正在重建，暂时无法提问',
       'chat.index': '知识库索引尚未就绪',
@@ -469,6 +473,9 @@ const KB = (() => {
     en: {
       'app.title': 'Milora Knowledge Base',
       'app.subtitle': 'Private document Q&A · fully offline',
+      'app.quitTitle': 'Quit Milora',
+      'app.quitBody': 'Quitting stops the local service. Continue?',
+      'app.quitDone': 'Milora has quit. You can close this page.',
       'library.title': 'Milora Knowledge Base',
       'library.subtitle': 'Browse documents and maintain the knowledge base',
       'nav.chat': 'Chat',
@@ -488,6 +495,7 @@ const KB = (() => {
       'chat.connecting': 'Connecting to local services…',
       'chat.xerj': 'Starting the search service…',
       'chat.llama': 'Starting the local model…',
+      'chat.downloadingModel': 'Downloading the local model; it will load automatically…',
       'chat.switching': 'Switching model…',
       'chat.rebuild': 'Rebuilding the knowledge base; chat is temporarily unavailable',
       'chat.index': 'The knowledge base index is not ready',
@@ -954,6 +962,14 @@ const KB = (() => {
     }
     const shortcutsOpen = $('shortcuts-open');
     if (shortcutsOpen) shortcutsOpen.addEventListener('click', openShortcuts);
+    const quitApp = $('quit-app');
+    if (quitApp) {
+      quitApp.addEventListener('click', () => {
+        if (!window.confirm(t('app.quitBody'))) return;
+        fetch('/api/shutdown', { method: 'POST', keepalive: true }).catch(() => {});
+        showNotice(t('app.quitDone'), false);
+      });
+    }
   }
 
   /**

@@ -26,7 +26,11 @@ pub fn restart(state: &Shared) {
     }) {
         Ok(watcher) => watcher,
         Err(error) => {
-            eprintln!("milora: 无法启动文件监听：{error}");
+            crate::logging::log(
+                &state.cfg.root,
+                "WARN",
+                &format!("无法启动文件监听：{error}"),
+            );
             return;
         }
     };

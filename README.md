@@ -2,7 +2,7 @@
 
 完全离线的本地知识库问答工具：**xerj** 负责文档索引与检索，**llama.cpp** 负责加载 GGUF
 模型并生成回答，界面是用 **Rust + axum + Tailwind** 写的本地 Web 应用。三部分都跑在本机，
-回答过程不访问网络（只有下载模型时会连接 Hugging Face）。
+回答过程不访问网络（只有下载模型时会连接 ModelScope / Hugging Face 镜像）。
 
 界面是中英双语三栏布局：左边是语料、模型和索引日志，中间是流式对话，右边是检索到的原文片段。
 回答里的 `[1]`、`[2]` 编号与右栏来源一一对应，点编号可以定位。右上角可以在 6 套皮肤之间切换，
@@ -13,7 +13,10 @@
 ```
 app/                      Rust + axum 本地 Web 应用（唯一入口）
   src/
-    main.rs               启动服务、打开浏览器、--selftest
+    main.rs               启动服务、打开浏览器、--selftest、单实例
+    tray.rs               Windows 系统托盘（打开页面 / 目录 / 重启 / 退出）
+    logging.rs            运行日志与发布版控制台处理
+    instance.rs           单实例互斥量
     http/                 路由、SSE、静态资源（rust-embed）
     net/                  xerj / llama-server 的 HTTP 客户端与 SSE 解析
     rag/                  检索、提示词、流式问答
@@ -28,6 +31,8 @@ app/                      Rust + axum 本地 Web 应用（唯一入口）
     process.rs            子进程托管
     config.rs             项目根目录与 kb.toml
   web/                    前端源码与构建产物（index.html / library.html / common.js / chat.js / library.js / styles.css）
+  assets/milora.ico       应用与托盘图标（installer/make_icon.py 生成）
+  build.rs                构建时用 windres 把图标嵌进 exe
   tailwind.css            Tailwind + daisyUI 源样式
   package.json            Tailwind 构建脚本
 kb/                       示例语料：项目说明、架构、FAQ、CSV（原始文档）
@@ -35,6 +40,8 @@ models/                   GGUF 模型、OCR 模型与 PDFium 运行库
   ocr/                    PaddleOCR PP-OCRv6 Small（det.mnn / rec.mnn / dict.txt）
   pdfium/                 四平台 PDFium 动态库（见该目录 README）
 tools/llama.cpp/          llama-server.exe 等运行文件
+tools/xerj/               安装包内置的 xerj.exe（本地打包用，不进版本库）
+installer/                Inno Setup 安装器、图标生成脚本与说明
 models.json               模型清单
 kb.toml.example           应用配置示例（复制为 kb.toml 后生效）
 .kb-data/                 本地派生与索引数据（自动生成，可删除重建）
@@ -82,7 +89,18 @@ cargo run --release --manifest-path app\Cargo.toml
 启动后会自动检查语料指纹，`kb\` 有变化就在后台做**增量索引**；导入、删除、重命名后也会自动更新索引，
 不需要手动点按钮。索引前会先把 `kb\` 的文档转换成派生 Markdown（见下文），xerj 只索引派生目录。
 只有在需要彻底清理时，才到 **知识库** 页点 **重新整理**（会先清空派生 Markdown 和旧索引，再重新转换、索引全部文档）。
-退出（Ctrl+C）时，应用会结束自己启动的 xerj 和 llama-server。
+
+### 托盘与退出
+
+发布版是 GUI 子系统，双击 `milora.exe` 不会弹控制台，而是常驻系统托盘：
+
+- 左键单击 / 双击图标 → 打开 `http://127.0.0.1:17600`；
+- 右键菜单 → **打开 Web 页面 / 打开知识库文件夹 / 重启 Milora / 退出 Milora**；
+- 悬停图标可看到提示；Explorer 重启后图标会自动恢复。
+
+重复启动 `milora.exe` 只会唤起已有实例并打开浏览器，不会再起第二个服务。退出时（托盘菜单、
+网页右上角的 ⏻ 按钮或 Ctrl+C），应用会结束自己启动的 xerj 和 llama-server，并把日志写进
+`.tmp\milora.log`。
 
 ## 使用
 
@@ -230,7 +248,7 @@ cargo run --release --manifest-path app\Cargo.toml
   "name": "Qwen3.5-0.8B · Q8_0",
   "repo": "unsloth/Qwen3.5-0.8B-GGUF",
   "files": ["Qwen3.5-0.8B-Q8_0.gguf"],
-  "size_gb": 0.76,
+  "size_gb": 0.756,
   "ctx": 8192,
   "note": "阿里通义 · 同模型的高精度量化，更准、更占内存 · Apache-2.0",
   "runnable": true
@@ -240,6 +258,10 @@ cargo run --release --manifest-path app\Cargo.toml
 命名约定是 **`模型名 · 量化`**，描述约定是 **`开发者 · 定位/特点 · 许可`**。`id` 同时作为
 llama-server 的 `--alias`，不要随意改动。新增模型时放入 GGUF、加一项配置即可；只填
 `repo` + `files` 也能让应用负责下载（先写 `.part`，完成后改名）。
+
+下载按 **ModelScope（国内）→ hf-mirror → Hugging Face** 的顺序尝试，第一个成功的源生效；
+ModelScope 会 302 到国内 CDN。安装包不带 GGUF，首次启动会自动下载默认模型，之后也可以
+在模型菜单里手动切换或重新下载。
 
 当前只保留 `qwen35-0.8b-q8` 一个模型：同系列里精度最高的一档，适合知识库问答。
 需要更快或更小的模型时，在 `models.json` 里重新加回对应条目即可。
@@ -340,6 +362,33 @@ PowerPoint、EPUB、HTML、JSON 和常见代码文件；图片先经 OCR 提取�
 .\app\target\release\milora.exe --ocr .\screenshot.png
 .\app\target\release\milora.exe --ocr .\扫描件.pdf
 ```
+
+## 打包安装版（Windows）
+
+安装包用 Inno Setup 做成**按用户安装**（免管理员）：
+
+```powershell
+# 1. 准备 xerj 与构建产物
+New-Item -ItemType Directory -Force .\tools\xerj | Out-Null
+Copy-Item "$env:USERPROFILE\.local\bin\xerj.exe" .\tools\xerj\xerj.exe -Force
+cd app
+cargo build --release
+cd ..
+
+# 2. 编译安装器（产物在 dist\）
+$iscc = @(
+  "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+  "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+  "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+& $iscc installer\milora.iss
+```
+
+安装包约 280 MB，包含程序、xerj、llama.cpp、OCR 模型和当前平台的 PDFium；
+**不含 `models\*.gguf`**，首次启动后在模型菜单里按需下载。安装目录下的 `kb\`、`.kb-data\`、
+`milora.db` 和已下载模型在升级时保留，卸载时可选择是否一并删除。
+
+详细步骤、卸载行为和代码签名说明见 [`installer/README.md`](installer/README.md)。
 
 ## 许可
 

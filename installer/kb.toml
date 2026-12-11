@@ -1,0 +1,16 @@
+# Milora 安装版本地配置。
+# 安装器只在文件不存在时写入，升级不会覆盖用户修改。
+# 相对路径都相对安装目录（models.json 所在目录）。
+
+kb_dir = "kb"
+data_dir = ".kb-data"
+models_dir = "models"
+log_dir = ".tmp"
+
+# 安装包把 xerj 放在 tools/xerj/，不再依赖 ~/.local/bin。
+xerj_exe = "tools/xerj/xerj.exe"
+llama_server_exe = "tools/llama.cpp/llama-server.exe"
+
+# PDFium 默认按平台自动查找 models/pdfium/win-x64/pdfium.dll。
+# 如需显式指定，取消下一行注释：
+# pdfium_lib = "models/pdfium/win-x64/pdfium.dll"

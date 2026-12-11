@@ -25,3 +25,21 @@ x86_64 发布包原样解压，应用默认从这里启动 `llama-server`（`con
 >
 > 完整发布包里还有 `llama-cli`、`llama-bench`、`llama-quantize`、各种 vision CLI 等，
 > 本应用用不到，但保留它们可以让升级变成“整包覆盖”，避免少拷文件。
+
+## xerj
+
+开发环境默认从 `~/.local/bin/xerj.exe` 启动；安装包为了开箱即用，会把同一个
+二进制放到 `tools/xerj/xerj.exe`，并通过安装目录的 `kb.toml` 指定：
+
+```toml
+xerj_exe = "tools/xerj/xerj.exe"
+```
+
+打包前执行：
+
+```powershell
+New-Item -ItemType Directory -Force .\tools\xerj | Out-Null
+Copy-Item "$env:USERPROFILE\.local\bin\xerj.exe" .\tools\xerj\xerj.exe -Force
+```
+
+`tools/` 下除本说明外都被 `.gitignore` 忽略，不会把 137 MB 的二进制提交进仓库。

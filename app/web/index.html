@@ -14,6 +14,8 @@
         document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
       } catch {}
     </script>
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" href="/favicon.ico" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body data-title="app.title" data-page="chat" class="h-screen overflow-hidden bg-base-100 font-sans text-base-content">
@@ -89,6 +91,16 @@
         </details>
 
         <button id="lang-toggle" type="button" class="btn btn-ghost btn-sm font-normal" aria-keyshortcuts="Alt+L">EN</button>
+
+        <button
+          id="quit-app"
+          type="button"
+          class="btn btn-ghost btn-sm px-2 font-normal"
+          data-i18n-title="app.quitTitle"
+          title="退出 Milora"
+        >
+          ⏻
+        </button>
       </header>
 
       <!-- 提示条 -->

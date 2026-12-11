@@ -41,6 +41,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/source/open", post(api::post_open))
         .route("/api/lang", post(api::post_lang))
         .route("/api/index/cancel", post(api::post_index_cancel))
+        .route("/api/shutdown", post(api::post_shutdown))
         .route("/api/corpus", get(api::get_corpus))
         .route("/api/corpus/scan", get(api::get_corpus_scan))
         .route("/api/corpus/file", get(api::get_corpus_file))
@@ -90,6 +91,8 @@ pub fn bootstrap(state: &Shared) {
             Ok(registry) => {
                 let id = registry.default_id();
                 match registry.find(&id).cloned() {
+                    // 模型还没下载时不要尝试启动；首次启动会自动下载。
+                    Some(model) if !model.installed(&cfg.models_dir) => None,
                     Some(model) => match process::spawn_llama(&cfg, &model) {
                         Ok(child) => Some(process::Proc::new(child)),
                         Err(error) => {

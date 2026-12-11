@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use futures::StreamExt;
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
@@ -98,21 +98,49 @@ impl ModelDef {
             .unwrap_or(0)
     }
 
-    pub fn download_url(&self, file: &str) -> Result<String> {
+    /// 按顺序尝试的下载地址：国内 ModelScope 优先，其次 hf-mirror，最后 Hugging Face。
+    pub fn download_urls(&self, file: &str) -> Result<Vec<String>> {
         let repo = self
             .repo
             .as_deref()
             .filter(|repo| !repo.is_empty())
             .context("该模型没有配置下载仓库")?;
-        Ok(format!(
-            "https://huggingface.co/{repo}/resolve/main/{file}?download=true"
-        ))
+        Ok(vec![
+            format!("https://modelscope.cn/models/{repo}/resolve/master/{file}"),
+            format!("https://hf-mirror.com/{repo}/resolve/main/{file}?download=true"),
+            format!("https://huggingface.co/{repo}/resolve/main/{file}?download=true"),
+        ])
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Progress {
     pub percent: f32,
+}
+
+/// 依次尝试下载源，返回第一个成功的响应；全部失败时给出最后一个错误。
+async fn open_file(
+    client: &reqwest::Client,
+    model: &ModelDef,
+    file: &str,
+) -> Result<reqwest::Response> {
+    let urls = model.download_urls(file)?;
+    let mut last_error = None;
+    for url in &urls {
+        match client.get(url).send().await {
+            Ok(response) if response.status().is_success() => return Ok(response),
+            Ok(response) => {
+                last_error = Some(anyhow!(
+                    "下载 {file} 失败：HTTP {}（{url}）",
+                    response.status()
+                ));
+            }
+            Err(error) => {
+                last_error = Some(anyhow!("请求失败：{url}（{error}）"));
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!("没有可用的下载源")))
 }
 
 /// 流式下载一个模型，先写 `.part` 再改名，`on_progress` 在每个整百分点变化时触发。
@@ -135,7 +163,6 @@ where
     let grand_total = model.size_bytes();
 
     for file in &model.files {
-        let url = model.download_url(file)?;
         let dest = models_dir.join(file);
         let part = models_dir.join(format!("{file}.part"));
         last_path = dest.clone();
@@ -143,15 +170,7 @@ where
             continue;
         }
 
-        let response = client
-            .get(&url)
-            .send()
-            .await
-            .with_context(|| format!("请求失败：{url}"))?;
-        let status = response.status();
-        if !status.is_success() {
-            bail!("下载 {} 失败：HTTP {}", file, status);
-        }
+        let response = open_file(client, model, file).await?;
 
         let total_file = response.content_length().unwrap_or(0);
         let total = if grand_total > 0 {
@@ -196,4 +215,34 @@ where
 
     on_progress(Progress { percent: 100.0 }).await;
     Ok(last_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model() -> ModelDef {
+        serde_json::from_str(
+            r#"{
+                "id": "qwen35-0.8b-q8",
+                "name": "Qwen3.5-0.8B · Q8_0",
+                "repo": "unsloth/Qwen3.5-0.8B-GGUF",
+                "files": ["Qwen3.5-0.8B-Q8_0.gguf"],
+                "size_gb": 0.756,
+                "ctx": 8192
+            }"#,
+        )
+        .expect("模型配置应可解析")
+    }
+
+    #[test]
+    fn download_urls_prefer_domestic_source() {
+        let urls = model().download_urls("Qwen3.5-0.8B-Q8_0.gguf").unwrap();
+        assert_eq!(
+            urls[0],
+            "https://modelscope.cn/models/unsloth/Qwen3.5-0.8B-GGUF/resolve/master/Qwen3.5-0.8B-Q8_0.gguf"
+        );
+        assert!(urls[1].starts_with("https://hf-mirror.com/"));
+        assert!(urls[2].starts_with("https://huggingface.co/"));
+    }
 }

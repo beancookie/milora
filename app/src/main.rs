@@ -1,5 +1,9 @@
 //! Milora：xerj 检索 + llama.cpp 生成，本地 Web 应用。
 
+// 发布版是 GUI 子系统，双击时不弹控制台窗口；托盘提供打开页面与退出入口。
+// `--selftest` / `--ocr` 会在启动时附加到父进程控制台。
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod config;
 mod control;
 mod convert;
@@ -8,6 +12,8 @@ mod http;
 mod i18n;
 mod import;
 mod index;
+mod instance;
+mod logging;
 mod models;
 mod net;
 mod ocr;
@@ -16,6 +22,7 @@ mod process;
 mod rag;
 mod state;
 mod store;
+mod tray;
 mod watch;
 
 use std::net::SocketAddr;
@@ -24,14 +31,25 @@ use anyhow::Context;
 
 #[tokio::main]
 async fn main() {
+    if logging::console_mode() {
+        logging::attach_console();
+    }
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(selftest());
     }
     if let Some(path) = flag_value("--ocr") {
         std::process::exit(ocr_test(&path));
     }
+
+    let restart = std::env::args().any(|arg| arg == "--restart");
+    if !instance::acquire(restart) {
+        // 已有实例：它已经收到“打开 Web 页面”的消息，本次启动结束。
+        return;
+    }
+
     if let Err(error) = run().await {
-        eprintln!("milora 启动失败：{error:#}");
+        let message = format!("{error:#}");
+        logging::startup_error(&config::find_root(), &message);
         std::process::exit(1);
     }
 }
@@ -45,12 +63,17 @@ async fn run() -> anyhow::Result<()> {
         .context("读取 models.json 失败，请确认项目根目录存在该文件")?;
     let store = store::Store::open(&cfg.db_path());
     if store.degraded() {
-        eprintln!("milora: 数据库不可用，本次使用内存存储（设置与对话不会保留）");
+        logging::log(
+            &cfg.root,
+            "WARN",
+            "数据库不可用，本次使用内存存储（设置与对话不会保留）",
+        );
     }
     store.import_legacy(&cfg);
     let shared = state::AppState::new(cfg.clone(), registry, store);
 
     http::bootstrap(&shared);
+    control::auto_download(shared.clone());
     http::spawn_health(shared.clone());
     index::auto_start(shared.clone());
     watch::restart(&shared);
@@ -60,16 +83,41 @@ async fn run() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("绑定端口失败：{addr}"))?;
     let url = format!("http://127.0.0.1:{}", cfg.web_port);
-    println!("Milora 知识库已启动：{url}");
-    println!("按 Ctrl+C 退出。");
+
+    let zh = matches!(shared.inner().lang, i18n::Lang::Zh);
+    let tray_thread = tray::spawn(
+        url.clone(),
+        cfg.kb_dir.clone(),
+        tray::find_icon(&cfg.root),
+        shared.quit.clone(),
+        zh,
+    );
+
+    logging::log(&cfg.root, "INFO", &format!("已启动 {url}"));
+    if logging::console_mode() {
+        println!("Milora 知识库已启动：{url}");
+        println!("按 Ctrl+C 退出（托盘菜单也可以退出）。");
+    }
     open_browser(&url);
 
-    axum::serve(listener, http::router(shared.clone()))
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("HTTP 服务异常退出")?;
+    // 托盘“退出”或 `POST /api/shutdown` 会唤醒 quit；直接放弃 serve 的优雅
+    // 等待，避免长连接（SSE）把退出拖住。子进程由 shared.shutdown() 结束。
+    let quit = shared.quit.clone();
+    let result = tokio::select! {
+        result = axum::serve(listener, http::router(shared.clone())) => Some(result),
+        _ = tokio::signal::ctrl_c() => None,
+        _ = quit.notified() => None,
+    };
 
     shared.shutdown();
+    tray::stop();
+    // 托盘线程在正常路径会自己退出；这里不 join，避免菜单/消息框阻塞退出。
+    drop(tray_thread);
+    logging::log(&cfg.root, "INFO", "已退出");
+
+    if let Some(result) = result {
+        result.context("HTTP 服务异常退出")?;
+    }
     Ok(())
 }
 
@@ -112,14 +160,16 @@ fn selftest() -> i32 {
     let chat_ok = http::has_asset("chat.js");
     let library_js_ok = http::has_asset("library.js");
     let css_ok = http::has_asset("styles.css");
+    let favicon_ok = http::has_asset("favicon.ico");
     println!(
-        "web assets  = index:{} library:{} common:{} chat:{} library.js:{} css:{}",
+        "web assets  = index:{} library:{} common:{} chat:{} library.js:{} css:{} favicon:{}",
         exists(index_ok),
         exists(library_ok),
         exists(common_ok),
         exists(chat_ok),
         exists(library_js_ok),
-        exists(css_ok)
+        exists(css_ok),
+        exists(favicon_ok)
     );
 
     let mut code = 0;
@@ -149,7 +199,7 @@ fn selftest() -> i32 {
         }
     }
 
-    if !(index_ok && library_ok && common_ok && chat_ok && library_js_ok && css_ok) {
+    if !(index_ok && library_ok && common_ok && chat_ok && library_js_ok && css_ok && favicon_ok) {
         eprintln!("web assets  = 缺少前端资源，先运行 npm run build");
         code = 1;
     }
@@ -247,8 +297,8 @@ fn pdf_test(cfg: &config::Config, path: &str, bytes: &[u8]) -> i32 {
     }
 }
 
-/// 用默认浏览器打开界面。
-fn open_browser(url: &str) {
+/// 用默认浏览器打开界面；托盘和首次启动都走这里。
+pub(crate) fn open_browser(url: &str) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -263,8 +313,4 @@ fn open_browser(url: &str) {
     {
         let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
-}
-
-async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
 }

@@ -203,11 +203,13 @@ function renderModels(snap) {
 function chatBlock(snap) {
   if (!snap) return 'connecting';
   if (snap.switching) return 'switching';
+  if (snap.downloads && Object.keys(snap.downloads).length) return 'downloadingModel';
   if (!snap.llama_ok) return 'llama';
   if (snap.index && snap.index.running && snap.index.rebuild) return 'rebuild';
   if (!snap.xerj_loaded) return 'xerj';
-  if (!snap.index_ready) return 'index';
+  // 空知识库时先说“先导入资料”，比“索引尚未就绪”更直白。
   if (!snap.corpus_files) return 'emptyCorpus';
+  if (!snap.index_ready) return 'index';
   return null;
 }
 

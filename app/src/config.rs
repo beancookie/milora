@@ -121,8 +121,18 @@ impl Config {
     }
 }
 
-/// 从当前目录向上查找 `models.json` 或 `kb` 目录，返回项目根目录。
+/// 从可执行文件所在目录、再退到当前目录向上查找 `models.json` 或 `kb` 目录。
+///
+/// 安装版的快捷方式把“起始位置”设为安装目录，但用户也可能直接从 `release\`
+/// 或任意工作目录启动；优先按 exe 位置定位，双击和命令行都更稳。
 pub fn find_root() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if let Some(root) = find_root_from(dir) {
+                return root;
+            }
+        }
+    }
     let start = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     find_root_from(&start).unwrap_or(start)
 }

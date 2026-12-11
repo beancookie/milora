@@ -6,7 +6,7 @@
       "name": "Qwen3.5-0.8B · Q8_0",
       "repo": "unsloth/Qwen3.5-0.8B-GGUF",
       "files": ["Qwen3.5-0.8B-Q8_0.gguf"],
-      "size_gb": 0.76,
+      "size_gb": 0.756,
       "ctx": 8192,
       "note": "阿里通义 · 同模型的高精度量化，更准、更占内存 · Apache-2.0",
       "note_en": "Alibaba Tongyi · high-precision quant of the same model, more accurate, more RAM · Apache-2.0",
