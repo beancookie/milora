@@ -20,6 +20,7 @@ mod ocr;
 mod pdf;
 mod process;
 mod rag;
+mod settings;
 mod state;
 mod store;
 mod tray;
@@ -56,12 +57,13 @@ async fn main() {
 
 async fn run() -> anyhow::Result<()> {
     let root = config::find_root();
-    let cfg = config::load(root);
+    // 数据库先打开，才能把网页里保存的 `config.*` 覆盖值应用到启动配置。
+    let store = store::Store::open(&root.join("milora.db"));
+    let cfg = config::load_with_overrides(root, &store.settings_with_prefix("config."));
     std::fs::create_dir_all(&cfg.kb_dir).ok();
 
     let registry = models::Registry::load(&cfg.registry_path)
         .context("读取 models.json 失败，请确认项目根目录存在该文件")?;
-    let store = store::Store::open(&cfg.db_path());
     if store.degraded() {
         logging::log(
             &cfg.root,
@@ -98,15 +100,24 @@ async fn run() -> anyhow::Result<()> {
         println!("Milora 知识库已启动：{url}");
         println!("按 Ctrl+C 退出（托盘菜单也可以退出）。");
     }
-    open_browser(&url);
+    open_browser(&cfg.root, &url);
 
     // 托盘“退出”或 `POST /api/shutdown` 会唤醒 quit；直接放弃 serve 的优雅
     // 等待，避免长连接（SSE）把退出拖住。子进程由 shared.shutdown() 结束。
     let quit = shared.quit.clone();
     let result = tokio::select! {
-        result = axum::serve(listener, http::router(shared.clone())) => Some(result),
-        _ = tokio::signal::ctrl_c() => None,
-        _ = quit.notified() => None,
+        result = axum::serve(listener, http::router(shared.clone())) => {
+            logging::log(&cfg.root, "INFO", "HTTP 服务结束");
+            Some(result)
+        }
+        _ = tokio::signal::ctrl_c() => {
+            logging::log(&cfg.root, "INFO", "收到 Ctrl+C");
+            None
+        }
+        _ = quit.notified() => {
+            logging::log(&cfg.root, "INFO", "收到退出请求");
+            None
+        }
     };
 
     shared.shutdown();
@@ -124,13 +135,16 @@ async fn run() -> anyhow::Result<()> {
 /// 无界面自检：验证配置、路径、模型注册表与嵌入的前端资源。
 fn selftest() -> i32 {
     let root = config::find_root();
-    let cfg = config::load(root);
+    let store = store::Store::open(&root.join("milora.db"));
+    let overrides = store.settings_with_prefix("config.");
+    let cfg = config::load_with_overrides(root, &overrides);
     println!("root        = {}", cfg.root.display());
     println!("kb_dir      = {}", cfg.kb_dir.display());
     println!("index_dir   = {}", cfg.index_dir.display());
     println!("data_dir    = {}", cfg.data_dir.display());
     println!("db          = {}", cfg.db_path().display());
     println!("models_dir  = {}", cfg.models_dir.display());
+    println!("settings    = {} 个覆盖值", overrides.len());
     println!("ocr_dir     = {}", cfg.ocr_dir().display());
     println!(
         "ocr         = {} (rusto {})",
@@ -144,7 +158,11 @@ fn selftest() -> i32 {
             crate::pdf::platform_lib(&cfg).display()
         ),
     }
-    println!("xerj_exe    = {} ({})", cfg.xerj_exe.display(), exists(cfg.xerj_exe.is_file()));
+    println!(
+        "xerj_exe    = {} ({})",
+        cfg.xerj_exe.display(),
+        exists(cfg.xerj_exe.is_file())
+    );
     println!(
         "llama_exe   = {} ({})",
         cfg.llama_server_exe.display(),
@@ -159,15 +177,19 @@ fn selftest() -> i32 {
     let common_ok = http::has_asset("common.js");
     let chat_ok = http::has_asset("chat.js");
     let library_js_ok = http::has_asset("library.js");
+    let settings_ok = http::has_asset("settings.html");
+    let settings_js_ok = http::has_asset("settings.js");
     let css_ok = http::has_asset("styles.css");
     let favicon_ok = http::has_asset("favicon.ico");
     println!(
-        "web assets  = index:{} library:{} common:{} chat:{} library.js:{} css:{} favicon:{}",
+        "web assets  = index:{} library:{} settings:{} common:{} chat:{} library.js:{} settings.js:{} css:{} favicon:{}",
         exists(index_ok),
         exists(library_ok),
+        exists(settings_ok),
         exists(common_ok),
         exists(chat_ok),
         exists(library_js_ok),
+        exists(settings_js_ok),
         exists(css_ok),
         exists(favicon_ok)
     );
@@ -199,7 +221,16 @@ fn selftest() -> i32 {
         }
     }
 
-    if !(index_ok && library_ok && common_ok && chat_ok && library_js_ok && css_ok && favicon_ok) {
+    if !(index_ok
+        && library_ok
+        && settings_ok
+        && common_ok
+        && chat_ok
+        && library_js_ok
+        && settings_js_ok
+        && css_ok
+        && favicon_ok)
+    {
         eprintln!("web assets  = 缺少前端资源，先运行 npm run build");
         code = 1;
     }
@@ -297,20 +328,152 @@ fn pdf_test(cfg: &config::Config, path: &str, bytes: &[u8]) -> i32 {
     }
 }
 
-/// 用默认浏览器打开界面；托盘和首次启动都走这里。
-pub(crate) fn open_browser(url: &str) {
+/// 用系统默认浏览器打开界面；托盘和首次启动都走这里。
+///
+/// 不直接依赖 `cmd /C start`：部分机器的 URL 关联哈希失效后，ShellExecute /
+/// `start` 会静默失败（本机就是这种情况）。优先从注册表解析默认浏览器的 exe，
+/// 直接带 URL 启动；再按常见浏览器路径兜底，最后才退回系统关联。
+pub(crate) fn open_browser(root: &std::path::Path, url: &str) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let exe = default_browser_exe().or_else(common_browser_exe);
+        if let Some(exe) = exe {
+            match std::process::Command::new(&exe)
+                .arg(url)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+            {
+                Ok(child) => {
+                    logging::log(
+                        root,
+                        "INFO",
+                        &format!("已用 {} 打开 {url}（pid {}）", exe.display(), child.id()),
+                    );
+                    return;
+                }
+                Err(error) => {
+                    logging::log(
+                        root,
+                        "WARN",
+                        &format!("启动浏览器失败：{}（{error:#}）", exe.display()),
+                    );
+                }
+            }
+        }
+
         let _ = std::process::Command::new("cmd")
             .args(["/C", "start", ""])
             .arg(url)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
+        logging::log(root, "INFO", &format!("已请求系统打开 {url}"));
     }
     #[cfg(not(windows))]
     {
+        let _ = root;
         let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
+}
+
+/// 从注册表解析 `http` 协议默认浏览器的可执行文件路径。
+#[cfg(windows)]
+fn default_browser_exe() -> Option<std::path::PathBuf> {
+    let prog_id = reg_string(
+        windows_sys::Win32::System::Registry::HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice",
+        "ProgId",
+    )?;
+    let command = reg_string(
+        windows_sys::Win32::System::Registry::HKEY_CLASSES_ROOT,
+        &format!(r"{prog_id}\shell\open\command"),
+        "",
+    )?;
+    browser_command_exe(&command)
+}
+
+/// 从 `"...\chrome.exe" --single-argument %1` 形式的命令里取出 exe 路径。
+#[cfg(windows)]
+fn browser_command_exe(command: &str) -> Option<std::path::PathBuf> {
+    let command = command.trim();
+    let path = if let Some(rest) = command.strip_prefix('"') {
+        rest.split('"').next().unwrap_or_default()
+    } else {
+        command.split_whitespace().next().unwrap_or_default()
+    };
+    let path = std::path::PathBuf::from(path);
+    path.is_file().then_some(path)
+}
+
+/// 注册表不可用或路径失效时的兜底列表。
+#[cfg(windows)]
+fn common_browser_exe() -> Option<std::path::PathBuf> {
+    let candidates = [
+        ("ProgramFiles", r"Google\Chrome\Application\chrome.exe"),
+        ("ProgramFiles(x86)", r"Google\Chrome\Application\chrome.exe"),
+        ("LOCALAPPDATA", r"Google\Chrome\Application\chrome.exe"),
+        (
+            "ProgramFiles(x86)",
+            r"Microsoft\Edge\Application\msedge.exe",
+        ),
+        ("ProgramFiles", r"Microsoft\Edge\Application\msedge.exe"),
+        ("ProgramFiles", r"Mozilla Firefox\firefox.exe"),
+        (
+            "ProgramFiles",
+            r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        ),
+    ];
+    candidates.into_iter().find_map(|(variable, rest)| {
+        let base = std::env::var_os(variable)?;
+        let path = std::path::PathBuf::from(base).join(rest);
+        path.is_file().then_some(path)
+    })
+}
+
+/// 读取 `REG_SZ` 注册表值；失败返回 `None`。
+#[cfg(windows)]
+fn reg_string(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value: &str,
+) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
+
+    let subkey = wide(subkey);
+    let value = wide(value);
+    let mut bytes: u32 = 1024;
+    loop {
+        let mut buffer = vec![0u16; (bytes as usize) / 2];
+        let mut size = bytes;
+        let result = unsafe {
+            RegGetValueW(
+                root,
+                subkey.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr() as *mut _,
+                &mut size,
+            )
+        };
+        if result == 0 {
+            let len = buffer
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(buffer.len());
+            return Some(String::from_utf16_lossy(&buffer[..len]));
+        }
+        // 234 = ERROR_MORE_DATA：按返回值扩容后重试。
+        if result != 234 || size <= bytes || size > 1 << 20 {
+            return None;
+        }
+        bytes = size;
+    }
+}
+
+#[cfg(windows)]
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
 }

@@ -4,12 +4,12 @@ pub mod api;
 
 use std::time::{Duration, Instant};
 
+use axum::Router;
 use axum::body::Body;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::Router;
 use rust_embed::RustEmbed;
 
 use crate::import::MAX_IMPORT_BYTES;
@@ -33,8 +33,18 @@ pub fn router(state: Shared) -> Router {
         .route("/api/state", get(api::get_state))
         .route("/api/chat", post(api::post_chat))
         .route("/api/chats", get(api::get_chats))
-        .route("/api/chats/{id}", get(api::get_chat).delete(api::delete_chat))
+        .route(
+            "/api/chats/{id}",
+            get(api::get_chat).delete(api::delete_chat),
+        )
         .route("/api/prefs", get(api::get_prefs).post(api::post_prefs))
+        .route(
+            "/api/settings",
+            get(api::get_settings).post(api::post_settings),
+        )
+        .route("/api/settings/reset", post(api::post_settings_reset))
+        .route("/api/settings/pick", post(api::post_settings_pick))
+        .route("/api/restart", post(api::post_restart))
         .route("/api/models/select", post(api::post_select))
         .route("/api/index", post(api::post_index))
         .route("/api/notice/dismiss", post(api::post_dismiss))
@@ -53,6 +63,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/watch/pick", post(api::post_watch_pick))
         .route("/api/watch/sync", post(api::post_watch_sync))
         .route("/library", get(library_page))
+        .route("/settings", get(settings_page))
         .route(
             "/api/import/text",
             post(api::post_import_text).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)),
@@ -215,6 +226,10 @@ async fn static_handler(uri: Uri) -> Response {
 
 async fn library_page() -> Response {
     served("library.html").unwrap_or_else(not_found)
+}
+
+async fn settings_page() -> Response {
+    served("settings.html").unwrap_or_else(not_found)
 }
 
 fn served(path: &str) -> Option<Response> {

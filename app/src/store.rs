@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -295,11 +295,7 @@ impl Store {
         out
     }
 
-    pub fn apply_documents(
-        &self,
-        upserts: &[DocRow],
-        deletes: &[String],
-    ) -> rusqlite::Result<()> {
+    pub fn apply_documents(&self, upserts: &[DocRow], deletes: &[String]) -> rusqlite::Result<()> {
         if upserts.is_empty() && deletes.is_empty() {
             return Ok(());
         }
@@ -448,6 +444,49 @@ impl Store {
         );
     }
 
+    /// 取出某个前缀的设置项，用于应用 `config.*` 覆盖值。
+    pub fn settings_with_prefix(&self, prefix: &str) -> Vec<(String, String)> {
+        let conn = self.lock();
+        let Ok(mut stmt) =
+            conn.prepare("SELECT key, value FROM settings WHERE key LIKE ?1 ORDER BY key")
+        else {
+            return Vec::new();
+        };
+        let pattern = format!("{prefix}%");
+        stmt.query_map([pattern], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// 事务写入多条设置，避免配置页只保存成功一半。
+    pub fn set_settings(&self, items: &[(String, String)]) -> rusqlite::Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )?;
+            for (key, value) in items {
+                stmt.execute(params![key, value])?;
+            }
+        }
+        tx.commit()
+    }
+
+    /// 事务删除多条设置。
+    pub fn remove_settings(&self, keys: &[String]) -> rusqlite::Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("DELETE FROM settings WHERE key = ?1")?;
+            for key in keys {
+                stmt.execute([key])?;
+            }
+        }
+        tx.commit()
+    }
+
     pub fn prefs(&self) -> Prefs {
         let collapsed = self
             .setting("ui.collapsed")
@@ -463,9 +502,9 @@ impl Store {
 
     pub fn watch_dirs(&self) -> Vec<WatchDir> {
         let conn = self.lock();
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT id, path, label, enabled, created_at FROM watch_dirs ORDER BY id ASC",
-        ) else {
+        let Ok(mut stmt) = conn
+            .prepare("SELECT id, path, label, enabled, created_at FROM watch_dirs ORDER BY id ASC")
+        else {
             return Vec::new();
         };
         let rows = stmt.query_map([], |row| {
@@ -477,7 +516,8 @@ impl Store {
                 created_at: row.get::<_, i64>(4)? as u64,
             })
         });
-        rows.map(|rows| rows.flatten().collect()).unwrap_or_default()
+        rows.map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
     }
 
     pub fn watch_dir_path(&self, id: i64) -> Option<String> {
@@ -518,7 +558,11 @@ impl Store {
 
     pub fn chat_exists(&self, id: &str) -> bool {
         self.lock()
-            .query_row("SELECT 1 FROM chat_sessions WHERE id = ?1", [id], |_| Ok(()))
+            .query_row(
+                "SELECT 1 FROM chat_sessions WHERE id = ?1",
+                [id],
+                |_| Ok(()),
+            )
             .optional()
             .ok()
             .flatten()
@@ -544,7 +588,8 @@ impl Store {
                 messages: row.get::<_, i64>(3)? as u64,
             })
         });
-        rows.map(|rows| rows.flatten().collect()).unwrap_or_default()
+        rows.map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
     }
 
     pub fn load_chat(&self, id: &str) -> Option<ChatDetail> {
@@ -785,5 +830,34 @@ mod tests {
         let prefs = store.prefs();
         assert_eq!(prefs.theme.as_deref(), Some("nord"));
         assert_eq!(prefs.collapsed.unwrap(), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn settings_prefix_batch_and_remove() {
+        let store = Store::memory();
+        store.set_setting("ui.theme", "nord");
+        store.set_setting("config.top_k", "3");
+        store.set_setting("config.web_port", "17600");
+        let items = store.settings_with_prefix("config.");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].0, "config.top_k");
+
+        store
+            .set_settings(&[
+                ("config.top_k".to_string(), "5".to_string()),
+                ("config.pdf_ocr".to_string(), "false".to_string()),
+            ])
+            .unwrap();
+        let items = store.settings_with_prefix("config.");
+        assert_eq!(items.len(), 3);
+        assert_eq!(store.setting("config.top_k").as_deref(), Some("5"));
+
+        store
+            .remove_settings(&["config.top_k".to_string(), "config.web_port".to_string()])
+            .unwrap();
+        let items = store.settings_with_prefix("config.");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, "config.pdf_ocr");
+        assert_eq!(store.setting("ui.theme").as_deref(), Some("nord"));
     }
 }

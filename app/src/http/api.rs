@@ -23,6 +23,115 @@ pub async fn get_state(State(shared): State<Shared>) -> Json<Snapshot> {
     Json(shared.snapshot())
 }
 
+/* ---------- 配置页 ---------- */
+
+pub async fn get_settings(State(shared): State<Shared>) -> Json<Value> {
+    Json(crate::settings::view(&shared))
+}
+
+pub async fn post_settings(
+    State(shared): State<Shared>,
+    Json(request): Json<crate::settings::SaveRequest>,
+) -> Response {
+    match crate::settings::save(&shared, &request.values) {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => settings_error(error),
+    }
+}
+
+pub async fn post_settings_reset(
+    State(shared): State<Shared>,
+    Json(request): Json<crate::settings::ResetRequest>,
+) -> Response {
+    match crate::settings::reset(&shared, request.keys.as_deref()) {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => settings_error(error),
+    }
+}
+
+fn settings_error(error: crate::settings::ConfigError) -> Response {
+    let message = error.errors.values().next().cloned().unwrap_or_default();
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "ok": false, "error": message, "errors": error.errors })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct PickRequest {
+    pub field: String,
+}
+
+/// 按字段类型弹出目录 / 可执行文件 / 动态库选择框。
+pub async fn post_settings_pick(Json(request): Json<PickRequest>) -> Json<Value> {
+    let field = crate::settings::FIELDS
+        .iter()
+        .find(|field| field.key == request.field);
+    let pick = field.and_then(|field| field.pick).unwrap_or("file");
+    let picked = tokio::task::spawn_blocking(move || {
+        let dialog = rfd::FileDialog::new();
+        match pick {
+            "dir" => dialog.pick_folder(),
+            "exe" => dialog.add_filter("Executable", &["exe"]).pick_file(),
+            "dll" => dialog.add_filter("Dynamic library", &["dll"]).pick_file(),
+            "json" => dialog.add_filter("JSON", &["json"]).pick_file(),
+            _ => dialog.pick_file(),
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    match picked {
+        Some(path) => Json(json!({ "ok": true, "path": path.display().to_string() })),
+        None => Json(json!({ "ok": true, "cancelled": true })),
+    }
+}
+
+/// 重启应用：先拉起带 `--restart` 的新进程，再让旧进程退出。
+pub async fn post_restart(State(shared): State<Shared>) -> Response {
+    let effective = crate::config::load_with_overrides(
+        shared.cfg.root.clone(),
+        &shared.store.settings_with_prefix("config."),
+    );
+    let url = format!("http://127.0.0.1:{}", effective.web_port);
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": format!("找不到程序路径：{error}") })),
+            )
+                .into_response();
+        }
+    };
+
+    let mut command = std::process::Command::new(exe);
+    command.arg("--restart").current_dir(&shared.cfg.root);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    if let Err(error) = command.spawn() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": format!("启动新进程失败：{error}") })),
+        )
+            .into_response();
+    }
+
+    crate::logging::log(&shared.cfg.root, "INFO", "网页请求重启");
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        // 先让当前响应写回浏览器，再退出。
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        shared.request_quit();
+    });
+    Json(json!({ "ok": true, "url": url })).into_response()
+}
+
 pub async fn post_chat(State(shared): State<Shared>, Json(request): Json<ChatRequest>) -> Response {
     let (tx, rx) = tokio::sync::mpsc::channel::<chat::Event>(64);
     tokio::spawn(chat::run(shared, request, tx));
@@ -63,7 +172,10 @@ pub async fn post_index(
 ) -> Json<Value> {
     let rebuild = body.map(|Json(body)| body.rebuild).unwrap_or(false);
     // xerj 还没响应时，autoindex 必然失败；直接告诉前端稍后重试。
-    if crate::net::xerj::facts(&shared.cfg.xerj_base()).await.is_err() {
+    if crate::net::xerj::facts(&shared.cfg.xerj_base())
+        .await
+        .is_err()
+    {
         return Json(json!({
             "ok": true,
             "started": false,
@@ -85,6 +197,7 @@ pub async fn post_index_cancel(State(shared): State<Shared>) -> Json<Value> {
 
 /// 退出应用：停止 xerj / llama-server，并移除托盘图标。
 pub async fn post_shutdown(State(shared): State<Shared>) -> Json<Value> {
+    crate::logging::log(&shared.cfg.root, "INFO", "网页请求退出");
     shared.request_quit();
     Json(json!({ "ok": true }))
 }
@@ -331,10 +444,7 @@ pub async fn get_chats(State(shared): State<Shared>) -> Json<Value> {
     Json(json!({ "ok": true, "chats": shared.store.list_chats() }))
 }
 
-pub async fn get_chat(
-    State(shared): State<Shared>,
-    AxumPath(id): AxumPath<String>,
-) -> Json<Value> {
+pub async fn get_chat(State(shared): State<Shared>, AxumPath(id): AxumPath<String>) -> Json<Value> {
     match shared.store.load_chat(&id) {
         Some(chat) => Json(json!({ "ok": true, "chat": chat })),
         None => Json(json!({ "ok": false, "error": "not found" })),
@@ -369,11 +479,7 @@ fn watch_payload(shared: &Shared) -> Value {
             let path = std::path::PathBuf::from(&dir.path);
             let available = path.is_dir();
             let files = if available {
-                crate::corpus::list_from(&[crate::corpus::Root {
-                    id: dir.id,
-                    path,
-                }])
-                .len()
+                crate::corpus::list_from(&[crate::corpus::Root { id: dir.id, path }]).len()
             } else {
                 0
             };
@@ -486,4 +592,3 @@ pub async fn post_watch_sync(State(shared): State<Shared>) -> Json<Value> {
     crate::index::request_sync(shared.clone());
     Json(json!({ "ok": true }))
 }
-

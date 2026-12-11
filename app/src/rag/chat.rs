@@ -90,11 +90,16 @@ impl Event {
 /// 完整问答流程。所有错误都通过 `error` 事件回到前端，不做纯聊天兜底。
 pub async fn run(state: Shared, req: ChatRequest, tx: Sender<Event>) {
     let cfg = state.cfg.clone();
+    let hot = state.hot();
     let lang = state.inner().lang;
     let question = req.question.trim().to_string();
     if question.is_empty() {
         let _ = tx
-            .send(Event::Error(tr(lang, "问题是空的", "The question is empty")))
+            .send(Event::Error(tr(
+                lang,
+                "问题是空的",
+                "The question is empty",
+            )))
             .await;
         return;
     }
@@ -181,7 +186,7 @@ pub async fn run(state: Shared, req: ChatRequest, tx: Sender<Event>) {
         })
         .await;
     let search_started = Instant::now();
-    let hits = match xerj::search(&cfg.xerj_base(), &cfg.index_prefix, &question, cfg.top_k).await {
+    let hits = match xerj::search(&cfg.xerj_base(), &cfg.index_prefix, &question, hot.top_k).await {
         Ok(hits) => hits,
         Err(error) => {
             let _ = tx
@@ -207,7 +212,7 @@ pub async fn run(state: Shared, req: ChatRequest, tx: Sender<Event>) {
         .map(|id| {
             state
                 .store
-                .chat_history(id, cfg.history_limit.saturating_mul(4).max(8))
+                .chat_history(id, hot.history_limit.saturating_mul(4).max(8))
         })
         .unwrap_or_default();
 
@@ -285,8 +290,8 @@ pub async fn run(state: Shared, req: ChatRequest, tx: Sender<Event>) {
         &question,
         &passages,
         &history,
-        cfg.snippet_chars,
-        cfg.history_limit,
+        hot.snippet_chars,
+        hot.history_limit,
         lang,
     );
     let body = llm::chat_body(&model, messages, MAX_TOKENS);
@@ -360,27 +365,27 @@ fn build_stats(
 ) -> Value {
     let prompt_tokens = chunk.and_then(|s| s.prompt_tokens.or(s.prompt_n));
     let completion_tokens = chunk.and_then(|s| s.completion_tokens.or(s.predicted_n));
-    let total_tokens = chunk.and_then(|s| s.total_tokens).or_else(|| {
-        match (prompt_tokens, completion_tokens) {
-            (Some(prompt), Some(completion)) => Some(prompt + completion),
-            _ => None,
-        }
-    });
-    let gen_ms = chunk.and_then(|s| s.predicted_ms);
-    let output_tps = chunk
-        .and_then(|s| s.predicted_per_second)
-        .or_else(|| match (completion_tokens, gen_ms) {
-            (Some(completion), Some(ms)) if ms > 0.0 => Some(completion as f64 * 1000.0 / ms),
-            _ => None,
-        });
-    let prompt_tps = chunk
-        .and_then(|s| s.prompt_per_second)
-        .or_else(|| {
-            chunk.and_then(|s| match (s.prompt_n, s.prompt_ms) {
-                (Some(prompt), Some(ms)) if ms > 0.0 => Some(prompt as f64 * 1000.0 / ms),
+    let total_tokens =
+        chunk
+            .and_then(|s| s.total_tokens)
+            .or_else(|| match (prompt_tokens, completion_tokens) {
+                (Some(prompt), Some(completion)) => Some(prompt + completion),
                 _ => None,
-            })
-        });
+            });
+    let gen_ms = chunk.and_then(|s| s.predicted_ms);
+    let output_tps =
+        chunk
+            .and_then(|s| s.predicted_per_second)
+            .or_else(|| match (completion_tokens, gen_ms) {
+                (Some(completion), Some(ms)) if ms > 0.0 => Some(completion as f64 * 1000.0 / ms),
+                _ => None,
+            });
+    let prompt_tps = chunk.and_then(|s| s.prompt_per_second).or_else(|| {
+        chunk.and_then(|s| match (s.prompt_n, s.prompt_ms) {
+            (Some(prompt), Some(ms)) if ms > 0.0 => Some(prompt as f64 * 1000.0 / ms),
+            _ => None,
+        })
+    });
     json!({
         "retrieval_ms": retrieval_ms,
         "elapsed_ms": elapsed_ms,

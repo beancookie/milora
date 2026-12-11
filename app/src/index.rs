@@ -1,4 +1,4 @@
-﻿//! 语料索引：调用 `xerj autoindex`，把 stderr 的进度实时写入共享状态。
+//! 语料索引：调用 `xerj autoindex`，把 stderr 的进度实时写入共享状态。
 
 use std::process::Stdio;
 use std::sync::Arc;
@@ -72,7 +72,10 @@ pub fn auto_start(state: Shared) {
         // 端口已监听不代表 xerj 能处理请求，等 `_facts` 真正可访问再开始。
         let mut ready = false;
         for _ in 0..120 {
-            if crate::net::xerj::facts(&state.cfg.xerj_base()).await.is_ok() {
+            if crate::net::xerj::facts(&state.cfg.xerj_base())
+                .await
+                .is_ok()
+            {
                 ready = true;
                 break;
             }
@@ -93,8 +96,7 @@ pub fn auto_start(state: Shared) {
             return;
         }
         // 是否变化交给 `run` 里的清单 diff；这里只处理首次升级和派生目录丢失。
-        let rebuild =
-            !crate::convert::is_ready(&state.store) || !state.cfg.index_dir.is_dir();
+        let rebuild = !crate::convert::is_ready(&state.store) || !state.cfg.index_dir.is_dir();
         start(state, rebuild);
     });
 }
@@ -131,10 +133,18 @@ pub fn cancel(state: &Shared) -> bool {
 }
 
 async fn run(state: Shared, rebuild: bool, cancel: Arc<Notify>, cancel_flag: Arc<AtomicBool>) {
-    let cfg = state.cfg.clone();
+    let mut cfg = state.cfg.clone();
+    let hot = state.hot();
+    cfg.pdf_ocr = hot.pdf_ocr;
+    cfg.pdf_ocr_dpi = hot.pdf_ocr_dpi;
+    cfg.pdf_ocr_max_pages = hot.pdf_ocr_max_pages;
     let lang = current_lang(&state);
 
-    if !cfg.kb_dir.is_dir() && crate::corpus::roots(&cfg, &state.store).iter().all(|root| !root.path.is_dir()) {
+    if !cfg.kb_dir.is_dir()
+        && crate::corpus::roots(&cfg, &state.store)
+            .iter()
+            .all(|root| !root.path.is_dir())
+    {
         push_line(
             &state,
             &tr(
@@ -155,10 +165,7 @@ async fn run(state: Shared, rebuild: bool, cancel: Arc<Notify>, cancel_flag: Arc
     if rebuild {
         let state_dir = cfg.data_dir.join("autoindex");
         if state_dir.exists() {
-            push_line(
-                &state,
-                &tr(lang, "正在清理旧数据…", "Cleaning old data…"),
-            );
+            push_line(&state, &tr(lang, "正在清理旧数据…", "Cleaning old data…"));
             if let Err(error) = std::fs::remove_dir_all(&state_dir) {
                 push_line(
                     &state,
@@ -199,10 +206,7 @@ async fn run(state: Shared, rebuild: bool, cancel: Arc<Notify>, cancel_flag: Arc
     }
 
     // 先把 `kb\` 的文档转换成派生 Markdown，xerj 只索引派生目录。
-    push_line(
-        &state,
-        &tr(lang, "正在转换文档…", "Converting documents…"),
-    );
+    push_line(&state, &tr(lang, "正在转换文档…", "Converting documents…"));
     let sync_cfg = cfg.clone();
     let store = state.store.clone();
     let sync_cancel = cancel_flag.clone();
@@ -250,7 +254,10 @@ async fn run(state: Shared, rebuild: bool, cancel: Arc<Notify>, cancel_flag: Arc
             tr(
                 lang,
                 format!("已取消，本次已转换 {} 个文档", summary.converted),
-                format!("Cancelled after converting {} document(s)", summary.converted),
+                format!(
+                    "Cancelled after converting {} document(s)",
+                    summary.converted
+                ),
             ),
             None,
         );
@@ -461,7 +468,12 @@ fn push_line(state: &Shared, line: &str) {
             "有内容超出单个文件的上限，后面的部分没有加入",
             "Some content exceeded the per-file limit and was not added",
         );
-        if !inner.index.warnings.iter().any(|existing| existing == &message) {
+        if !inner
+            .index
+            .warnings
+            .iter()
+            .any(|existing| existing == &message)
+        {
             inner.index.warnings.push(message);
         }
     }
@@ -473,10 +485,19 @@ fn push_line(state: &Shared, line: &str) {
             if junk > 0 {
                 let message = tr(
                     lang,
-                    format!("有 {junk} 个文件暂时无法加入（格式不支持或内容无法读取），其他文档不受影响"),
-                    format!("{junk} file(s) could not be added (unsupported or unreadable); other documents are unaffected"),
+                    format!(
+                        "有 {junk} 个文件暂时无法加入（格式不支持或内容无法读取），其他文档不受影响"
+                    ),
+                    format!(
+                        "{junk} file(s) could not be added (unsupported or unreadable); other documents are unaffected"
+                    ),
                 );
-                if !inner.index.warnings.iter().any(|existing| existing == &message) {
+                if !inner
+                    .index
+                    .warnings
+                    .iter()
+                    .any(|existing| existing == &message)
+                {
                     inner.index.warnings.push(message);
                 }
             }
@@ -516,11 +537,7 @@ fn push_failure(state: &Shared, lang: Lang, failure: &crate::convert::Failure) {
             "图片中没有识别到文字，已保留原文件",
             "No text was recognized in the image; the original is kept",
         ),
-        "ocrFailed" => tr(
-            lang,
-            "图片识别失败，已跳过",
-            "Image OCR failed; skipped",
-        ),
+        "ocrFailed" => tr(lang, "图片识别失败，已跳过", "Image OCR failed; skipped"),
         "pdfOcrMissing" => tr(
             lang,
             "PDF 识别组件缺失（models/pdfium 或 models/ocr），已跳过",
@@ -551,14 +568,26 @@ fn push_failure(state: &Shared, lang: Lang, failure: &crate::convert::Failure) {
             "PDF 结构损坏，无法识别，已跳过",
             "The PDF is corrupt and was skipped",
         ),
-        "encrypted" => tr(lang, "加密文档无法转换，已跳过", "Encrypted document was skipped"),
-        "unsupported" => tr(lang, "格式不支持转换，已跳过", "Unsupported format was skipped"),
+        "encrypted" => tr(
+            lang,
+            "加密文档无法转换，已跳过",
+            "Encrypted document was skipped",
+        ),
+        "unsupported" => tr(
+            lang,
+            "格式不支持转换，已跳过",
+            "Unsupported format was skipped",
+        ),
         "resourceLimit" => tr(
             lang,
             "文档超出转换上限，已跳过",
             "The document exceeds the conversion limit and was skipped",
         ),
-        "io" => tr(lang, "读取文件失败，已跳过", "Failed to read the file; skipped"),
+        "io" => tr(
+            lang,
+            "读取文件失败，已跳过",
+            "Failed to read the file; skipped",
+        ),
         _ => tr(
             lang,
             "文档结构异常，无法转换，已跳过",
@@ -567,7 +596,12 @@ fn push_failure(state: &Shared, lang: Lang, failure: &crate::convert::Failure) {
     };
     let message = format!("{}：{text}", failure.path);
     let mut inner = state.inner();
-    if !inner.index.warnings.iter().any(|existing| existing == &message) {
+    if !inner
+        .index
+        .warnings
+        .iter()
+        .any(|existing| existing == &message)
+    {
         inner.index.warnings.push(message.clone());
     }
     inner.index.log.push(message);
@@ -627,7 +661,11 @@ fn finish(state: &Shared, outcome: IndexOutcome, summary: String, fingerprint: O
         let (zh, en, error) = match outcome {
             IndexOutcome::Ok => ("知识库已更新", "Knowledge base updated", false),
             IndexOutcome::Cancelled => ("已取消", "Cancelled", false),
-            _ => ("更新失败，可查看详情", "Update failed, check the details", true),
+            _ => (
+                "更新失败，可查看详情",
+                "Update failed, check the details",
+                true,
+            ),
         };
         inner.notice = Some(Notice::new(zh, en, error));
         inner.index.clone()

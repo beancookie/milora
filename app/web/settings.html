@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="milora">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Milora 设置</title>
+    <script>
+      // 首屏前恢复皮肤与语言，避免闪烁
+      try {
+        const theme = localStorage.getItem('milora.theme') || 'milora';
+        document.documentElement.dataset.theme = theme;
+        const saved = localStorage.getItem('milora.lang');
+        const lang = saved || ((navigator.language || '').toLowerCase().startsWith('en') ? 'en' : 'zh');
+        document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+      } catch {}
+    </script>
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" href="/favicon.ico" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body data-title="settings.title" data-page="settings" class="h-screen overflow-hidden bg-base-100 font-sans text-base-content">
+    <div class="flex h-full flex-col gap-2 p-3">
+      <!-- 顶栏 -->
+      <header class="flex items-center gap-2.5">
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-3">
+            <h1 class="shrink-0 text-[21px] font-semibold leading-tight" data-i18n="settings.title">Milora 设置</h1>
+            <nav class="nav-tabs">
+              <a href="/" class="nav-tab" data-i18n="nav.chat">对话</a>
+              <a href="/library" class="nav-tab" data-i18n="nav.library">知识库</a>
+              <a href="/settings" class="nav-tab is-active" data-i18n="nav.settings">设置</a>
+            </nav>
+          </div>
+          <p class="truncate text-[11px] text-base-content/55" data-i18n="settings.subtitle">
+            调整服务、检索与识别参数
+          </p>
+        </div>
+        <span id="pill-xerj" class="pill"><span>●</span><span>xerj</span></span>
+        <span id="pill-llama" class="pill"><span>●</span><span>llama</span></span>
+
+        <button
+          id="shortcuts-open"
+          type="button"
+          class="btn btn-ghost btn-sm px-2 font-normal"
+          data-i18n-title="shortcuts.open"
+          aria-keyshortcuts="?"
+          title="快捷键帮助"
+        >
+          ⌨
+        </button>
+
+        <details id="theme-menu" class="dropdown dropdown-end">
+          <summary class="btn btn-ghost btn-sm gap-1.5 font-normal" data-i18n-title="theme.title" aria-keyshortcuts="Alt+T">
+            <span aria-hidden="true">◐</span><span id="theme-label" data-i18n="theme">主题</span>
+          </summary>
+          <div class="dropdown-content z-50 mt-1 w-52 rounded-box border border-base-300 bg-base-200 p-1.5 shadow-xl">
+            <button type="button" class="theme-option" data-theme-value="milora">
+              <span class="theme-swatch" style="--sw-a: #7c8cff; --sw-b: #0b1220"></span>
+              <span data-i18n="theme.milora">Milora 暗夜</span>
+            </button>
+            <button type="button" class="theme-option" data-theme-value="light">
+              <span class="theme-swatch" style="--sw-a: #2563eb; --sw-b: #f8fafc"></span>
+              <span data-i18n="theme.light">明亮</span>
+            </button>
+            <button type="button" class="theme-option" data-theme-value="nord">
+              <span class="theme-swatch" style="--sw-a: #88c0d0; --sw-b: #2e3440"></span>
+              <span data-i18n="theme.nord">北欧</span>
+            </button>
+            <button type="button" class="theme-option" data-theme-value="dracula">
+              <span class="theme-swatch" style="--sw-a: #bd93f9; --sw-b: #282a36"></span>
+              <span data-i18n="theme.dracula">吸血鬼</span>
+            </button>
+            <button type="button" class="theme-option" data-theme-value="sunset">
+              <span class="theme-swatch" style="--sw-a: #ff8a4c; --sw-b: #1c1c2b"></span>
+              <span data-i18n="theme.sunset">落日</span>
+            </button>
+            <button type="button" class="theme-option" data-theme-value="forest">
+              <span class="theme-swatch" style="--sw-a: #22c55e; --sw-b: #10231a"></span>
+              <span data-i18n="theme.forest">森林</span>
+            </button>
+          </div>
+        </details>
+
+        <button id="lang-toggle" type="button" class="btn btn-ghost btn-sm font-normal" aria-keyshortcuts="Alt+L">EN</button>
+
+        <button
+          id="quit-app"
+          type="button"
+          class="btn btn-ghost btn-sm px-2 font-normal"
+          data-i18n-title="app.quitTitle"
+          title="退出 Milora"
+        >
+          ⏻
+        </button>
+      </header>
+
+      <!-- 提示条 -->
+      <div
+        id="notice"
+        class="hidden items-center gap-2 rounded-field border bg-base-200 px-2.5 py-1.5 text-[11.5px]"
+      >
+        <span id="notice-icon" class="font-bold">!</span>
+        <span id="notice-text" class="flex-1"></span>
+        <button id="notice-close" type="button" class="px-1.5 text-[13px] text-base-content/50 transition hover:text-base-content">×</button>
+      </div>
+
+      <!-- 待重启提示 -->
+      <div
+        id="restart-bar"
+        class="hidden items-center gap-2 rounded-field border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[11.5px] text-warning"
+      >
+        <span class="font-bold">⟳</span>
+        <span id="restart-text" class="flex-1"></span>
+        <button id="restart-now" type="button" class="btn btn-warning btn-xs" data-i18n="settings.restartNow">立即重启</button>
+      </div>
+
+      <main class="min-h-0 flex-1 overflow-y-auto pr-1">
+        <div id="settings-groups" class="mx-auto flex w-full max-w-3xl flex-col gap-3 pb-2"></div>
+        <p id="settings-empty" class="mx-auto hidden w-full max-w-3xl py-10 text-center text-[12px] text-base-content/50" data-i18n="settings.loading">
+          正在读取配置…
+        </p>
+      </main>
+
+      <!-- 底部操作栏 -->
+      <footer class="flex shrink-0 items-center gap-2 border-t border-base-300/60 pt-2">
+        <span id="save-status" class="min-w-0 flex-1 truncate text-[10.5px] text-base-content/50"></span>
+        <span id="dirty-count" class="hidden rounded-full bg-primary/15 px-2 py-0.5 text-[10px] text-primary"></span>
+        <button id="reset-all" type="button" class="btn btn-ghost btn-sm font-normal text-[11.5px]" data-i18n="settings.resetAll">
+          恢复全部默认
+        </button>
+        <button id="save" type="button" class="btn btn-primary btn-sm text-[11.5px]" data-i18n="settings.save" disabled>
+          保存
+        </button>
+      </footer>
+    </div>
+
+    <script src="/common.js"></script>
+    <script src="/settings.js"></script>
+  </body>
+</html>

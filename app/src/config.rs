@@ -151,6 +151,163 @@ fn find_root_from(start: &Path) -> Option<PathBuf> {
 
 pub fn load(root: PathBuf) -> Config {
     let raw = read_pairs(&root.join("kb.toml"));
+    build(root, &raw)
+}
+
+/// 应用 sqlite 里的 `config.*` 覆盖值；顺序保证 `data_dir` 先于 `index_dir`。
+///
+/// 手工改坏数据库时，非法值会被忽略，继续使用 `kb.toml` / 内置默认。
+pub fn load_with_overrides(root: PathBuf, overrides: &[(String, String)]) -> Config {
+    let toml = read_pairs(&root.join("kb.toml"));
+    let mut cfg = build(root, &toml);
+    let mut ordered: Vec<&(String, String)> = overrides.iter().collect();
+    ordered.sort_by_key(
+        |(key, _)| match key.strip_prefix("config.").unwrap_or(key) {
+            "data_dir" => 0,
+            "index_dir" => 1,
+            _ => 2,
+        },
+    );
+    let has_index_override = overrides
+        .iter()
+        .any(|(key, _)| key.strip_prefix("config.").unwrap_or(key) == "index_dir");
+    for (key, value) in ordered {
+        let key = key.strip_prefix("config.").unwrap_or(key);
+        let _ = set_raw(&mut cfg, key, value);
+    }
+    // `index_dir` 的默认值跟着 `data_dir` 走；只改数据目录时也要一起更新。
+    if !has_index_override
+        && !toml
+            .get("index_dir")
+            .is_some_and(|value| !value.trim().is_empty())
+    {
+        cfg.index_dir = cfg.data_dir.join("markdown");
+    }
+    cfg
+}
+
+/// 把单个配置键的字符串值写进 `Config`；供加载覆盖值和网页保存共用。
+pub(crate) fn set_raw(cfg: &mut Config, key: &str, raw: &str) -> Result<(), String> {
+    let text = raw.trim();
+    match key {
+        "kb_dir" => cfg.kb_dir = resolve(&cfg.root, text),
+        "index_dir" => {
+            cfg.index_dir = if text.is_empty() {
+                cfg.data_dir.join("markdown")
+            } else {
+                resolve(&cfg.root, text)
+            };
+        }
+        "data_dir" => cfg.data_dir = resolve(&cfg.root, text),
+        "models_dir" => cfg.models_dir = resolve(&cfg.root, text),
+        "log_dir" => cfg.log_dir = resolve(&cfg.root, text),
+        "models_json" => cfg.registry_path = resolve(&cfg.root, text),
+        "xerj_exe" => cfg.xerj_exe = resolve(&cfg.root, text),
+        "llama_server_exe" => cfg.llama_server_exe = resolve(&cfg.root, text),
+        "facts_model_dir" => {
+            cfg.facts_model_dir = if text.is_empty() || text.eq_ignore_ascii_case("none") {
+                None
+            } else {
+                Some(resolve(&cfg.root, text))
+            };
+        }
+        "pdfium_lib" => {
+            cfg.pdfium_lib = if text.is_empty() {
+                None
+            } else {
+                Some(resolve(&cfg.root, text))
+            };
+        }
+        "xerj_port" => {
+            cfg.xerj_port = text.parse().map_err(|_| "端口需要是数字".to_string())?;
+        }
+        "llm_port" => {
+            cfg.llm_port = text.parse().map_err(|_| "端口需要是数字".to_string())?;
+        }
+        "web_port" => {
+            cfg.web_port = text.parse().map_err(|_| "端口需要是数字".to_string())?;
+        }
+        "index_prefix" => {
+            if text.is_empty() {
+                return Err("索引前缀不能为空".into());
+            }
+            cfg.index_prefix = text.to_string();
+        }
+        "threads" => {
+            let value: usize = text.parse().map_err(|_| "线程数需要是数字".to_string())?;
+            if value == 0 {
+                return Err("线程数必须大于 0".into());
+            }
+            cfg.threads = value;
+        }
+        "top_k" => {
+            let value: usize = text.parse().map_err(|_| "片段数需要是数字".to_string())?;
+            if value == 0 {
+                return Err("片段数必须大于 0".into());
+            }
+            cfg.top_k = value;
+        }
+        "snippet_chars" => {
+            let value: usize = text.parse().map_err(|_| "字符数需要是数字".to_string())?;
+            if value == 0 {
+                return Err("字符数必须大于 0".into());
+            }
+            cfg.snippet_chars = value;
+        }
+        "history_limit" => {
+            cfg.history_limit = text.parse().map_err(|_| "历史条数需要是数字".to_string())?;
+        }
+        "pdf_ocr" => {
+            cfg.pdf_ocr = parse_flag(text).ok_or_else(|| "需要是 true 或 false".to_string())?;
+        }
+        "pdf_ocr_dpi" => {
+            let value: f32 = text.parse().map_err(|_| "DPI 需要是数字".to_string())?;
+            cfg.pdf_ocr_dpi = value.clamp(96.0, 300.0);
+        }
+        "pdf_ocr_max_pages" => {
+            cfg.pdf_ocr_max_pages = text.parse().map_err(|_| "页数需要是数字".to_string())?;
+        }
+        _ => return Err(format!("未知配置项：{key}")),
+    }
+    Ok(())
+}
+
+/// 取单个配置键的可读值，供配置页和“待重启”比较使用。
+pub fn value_text(cfg: &Config, key: &str) -> String {
+    let path = |value: &Path| value.display().to_string();
+    let opt = |value: &Option<PathBuf>| {
+        value
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
+    };
+    match key {
+        "kb_dir" => path(&cfg.kb_dir),
+        "index_dir" => path(&cfg.index_dir),
+        "data_dir" => path(&cfg.data_dir),
+        "models_dir" => path(&cfg.models_dir),
+        "log_dir" => path(&cfg.log_dir),
+        "models_json" => path(&cfg.registry_path),
+        "xerj_exe" => path(&cfg.xerj_exe),
+        "llama_server_exe" => path(&cfg.llama_server_exe),
+        "facts_model_dir" => opt(&cfg.facts_model_dir),
+        "pdfium_lib" => opt(&cfg.pdfium_lib),
+        "xerj_port" => cfg.xerj_port.to_string(),
+        "llm_port" => cfg.llm_port.to_string(),
+        "web_port" => cfg.web_port.to_string(),
+        "index_prefix" => cfg.index_prefix.clone(),
+        "threads" => cfg.threads.to_string(),
+        "top_k" => cfg.top_k.to_string(),
+        "snippet_chars" => cfg.snippet_chars.to_string(),
+        "history_limit" => cfg.history_limit.to_string(),
+        "pdf_ocr" => cfg.pdf_ocr.to_string(),
+        "pdf_ocr_dpi" => format!("{}", cfg.pdf_ocr_dpi),
+        "pdf_ocr_max_pages" => cfg.pdf_ocr_max_pages.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn build(root: PathBuf, raw: &HashMap<String, String>) -> Config {
     let get = |key: &str| raw.get(key).cloned();
 
     let path_of = |key: &str, default: &str| -> PathBuf {
@@ -224,12 +381,16 @@ fn number(get: &impl Fn(&str) -> Option<String>, key: &str, default: usize) -> u
 /// 解析布尔开关：`true/false`、`1/0`、`yes/no`、`on/off`。
 fn flag(get: &impl Fn(&str) -> Option<String>, key: &str, default: bool) -> bool {
     match get(key) {
-        Some(value) => match value.trim().to_ascii_lowercase().as_str() {
-            "true" | "1" | "yes" | "on" => true,
-            "false" | "0" | "no" | "off" => false,
-            _ => default,
-        },
+        Some(value) => parse_flag(&value).unwrap_or(default),
         None => default,
+    }
+}
+
+pub(crate) fn parse_flag(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
     }
 }
 
@@ -241,7 +402,7 @@ fn count(get: &impl Fn(&str) -> Option<String>, key: &str, default: usize) -> us
     }
 }
 
-fn resolve(root: &Path, value: &str) -> PathBuf {
+pub(crate) fn resolve(root: &Path, value: &str) -> PathBuf {
     let path = PathBuf::from(value.trim());
     if path.is_absolute() {
         path
@@ -250,7 +411,7 @@ fn resolve(root: &Path, value: &str) -> PathBuf {
     }
 }
 
-fn read_pairs(path: &Path) -> HashMap<String, String> {
+pub(crate) fn read_pairs(path: &Path) -> HashMap<String, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => parse_pairs(&text),
         Err(_) => HashMap::new(),
@@ -287,5 +448,23 @@ mod tests {
         let pairs = parse_pairs("\u{feff}pdf_ocr = true\n# 注释\nkb_dir = \"资料\"\n");
         assert_eq!(pairs.get("pdf_ocr").map(String::as_str), Some("true"));
         assert_eq!(pairs.get("kb_dir").map(String::as_str), Some("资料"));
+    }
+
+    #[test]
+    fn index_dir_follows_overridden_data_dir() {
+        let root = std::env::temp_dir().join(format!("milora-config-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("kb.toml"), "").unwrap();
+
+        let overrides = vec![("config.data_dir".to_string(), "D".to_string())];
+        let cfg = load_with_overrides(root.clone(), &overrides);
+        assert_eq!(cfg.data_dir, root.join("D"));
+        assert_eq!(cfg.index_dir, root.join("D").join("markdown"));
+
+        std::fs::write(root.join("kb.toml"), "index_dir = \"fixed\"\n").unwrap();
+        let cfg = load_with_overrides(root.clone(), &overrides);
+        assert_eq!(cfg.index_dir, root.join("fixed"));
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

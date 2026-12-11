@@ -122,7 +122,8 @@ cargo run --release --manifest-path app\Cargo.toml
 | `?` | 打开快捷键帮助 |
 | `Esc` | 按层关闭下拉菜单、来源抽屉、提示条 |
 | `/` | 聚焦输入框（对话页）或文件搜索框（知识库） |
-| `Alt+P` | 对话 / 知识库切换 |
+| `Alt+P` | 对话 → 知识库 → 设置循环切换 |
+| `Alt+,` | 直接打开设置页 |
 | `Alt+T` | 循环切换主题 |
 | `Alt+L` | 中文 / English 切换 |
 | `Alt+X` | 停止生成（对话）或取消索引（知识库） |
@@ -215,6 +216,12 @@ cargo run --release --manifest-path app\Cargo.toml
 
 复制 `kb.toml.example` 为 `kb.toml`，按需修改。所有键都有内置默认值，相对路径相对项目根目录。
 
+`kb.toml` 只作为默认值；在浏览器打开 **设置** 页（`/settings`，快捷键 `Alt+,`）修改后，配置会写入
+`milora.db` 的 `settings` 表（`config.*`），优先级为 **网页保存值 > `kb.toml` > 内置默认值**。
+设置页里点 `↺` 或「恢复全部默认」会删除对应覆盖值，回落到 `kb.toml` / 内置默认。检索与 OCR 参数
+（`top_k`、`snippet_chars`、`history_limit`、`pdf_ocr*`）保存后立即生效；路径、端口、可执行文件、
+`index_prefix`、`threads` 需要重启，设置页会提示并提供「立即重启」。
+
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
 | `kb_dir` | `kb` | 原始语料目录 |
@@ -222,6 +229,7 @@ cargo run --release --manifest-path app\Cargo.toml
 | `data_dir` | `.kb-data` | xerj 索引、清单与状态 |
 | `models_dir` | `models` | GGUF 目录 |
 | `log_dir` | `.tmp` | 子进程日志 |
+| `models_json` | `models.json` | 模型注册表路径 |
 | `xerj_exe` | `~/.local/bin/xerj.exe` | xerj 可执行文件 |
 | `llama_server_exe` | `tools/llama.cpp/llama-server.exe` | llama-server 可执行文件 |
 | `xerj_port` | `17610` | xerj 查询端口（同时占用 17611、17612） |
@@ -301,6 +309,11 @@ PowerPoint、EPUB、HTML、JSON 和常见代码文件；图片先经 OCR 提取�
 | `POST` | `/api/lang` | 切换界面语言（`{"lang":"zh"}` 或 `{"lang":"en"}`），并写入设置表 |
 | `GET` | `/api/prefs` | 读取界面偏好（主题、语言、折叠目录） |
 | `POST` | `/api/prefs` | 保存界面偏好（JSON `{theme, lang, collapsed}`，字段可选） |
+| `GET` | `/api/settings` | 配置页：分组、字段当前值/默认值/来源、待重启项、数据库状态 |
+| `POST` | `/api/settings` | 保存配置（JSON `{values:{key:value}}`，只提交改动字段）；校验失败返回 400 与 `errors` |
+| `POST` | `/api/settings/reset` | 恢复默认（JSON `{keys:[...]}`，省略 `keys` 表示全部） |
+| `POST` | `/api/settings/pick` | 弹出目录 / 文件选择框（JSON `{field}`） |
+| `POST` | `/api/restart` | 重启应用并返回新地址 `{ok, url}` |
 | `GET` | `/api/chats` | 对话历史列表（按最近更新排序） |
 | `GET` | `/api/chats/{id}` | 读取某个对话的完整消息 |
 | `DELETE` | `/api/chats/{id}` | 删除某个对话 |

@@ -123,6 +123,56 @@
     @apply outline-2 outline-offset-1 outline-primary/60;
   }
 
+  /* 设置页 */
+  .settings-field {
+    @apply flex flex-col gap-2 rounded-field border border-transparent px-2 py-2 transition-colors hover:border-base-300/50;
+  }
+  .settings-field[data-dirty="true"] {
+    @apply border-primary/30 bg-primary/5;
+  }
+  .settings-control {
+    @apply flex w-full shrink-0 items-center justify-end;
+  }
+  @media (min-width: 768px) {
+    .settings-field {
+      flex-direction: row;
+      align-items: flex-start;
+    }
+    .settings-control {
+      width: min(520px, 52%);
+    }
+  }
+  .settings-label {
+    @apply text-[12.5px] font-medium text-base-content;
+  }
+  .settings-hint {
+    @apply mt-0.5 text-[10.5px] leading-relaxed text-base-content/50;
+  }
+  .settings-chip {
+    @apply rounded-full border border-base-300 bg-base-100 px-1.5 py-0.5 text-[9.5px] leading-none text-base-content/50;
+  }
+  .settings-chip[data-source="custom"] {
+    @apply border-primary/40 bg-primary/10 text-primary;
+  }
+  .settings-chip-pending {
+    @apply border-warning/40 bg-warning/10 text-warning;
+  }
+  .settings-chip-dirty {
+    @apply border-primary/40 bg-primary/10 text-primary;
+  }
+  .settings-error {
+    @apply mt-1 text-[10.5px] text-error;
+  }
+  .settings-reset {
+    @apply rounded-full px-1 text-[11px] text-base-content/40 transition hover:text-primary;
+  }
+  .settings-fallback {
+    @apply text-base-content/40;
+  }
+  .settings-switch {
+    @apply flex items-center gap-2 text-[11px] text-base-content/60;
+  }
+
   /* 快捷键帮助 */
   .shortcut-list {
     @apply flex flex-col gap-3;

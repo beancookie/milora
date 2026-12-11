@@ -20,21 +20,22 @@ use tokio::sync::Notify;
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 #[cfg(windows)]
-use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NOTIFYICONDATAW,
-    NOTIFYICON_VERSION_4, Shell_NotifyIconW,
-};
-#[cfg(windows)]
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
+use windows_sys::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NOTIFYICON_VERSION_4,
+    NOTIFYICONDATAW, Shell_NotifyIconW,
+};
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, HICON, HMENU, IDI_APPLICATION,
-    IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
-    SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE,
-    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING,
+    MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
+    SM_CYSMICON, SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP,
+    WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
+    WNDCLASSW,
 };
 
 #[cfg(windows)]
@@ -60,6 +61,7 @@ static CONTEXT: OnceLock<Context> = OnceLock::new();
 #[cfg(windows)]
 struct Context {
     url: String,
+    root: PathBuf,
     kb_dir: PathBuf,
     icon_path: Option<PathBuf>,
     quit: Arc<Notify>,
@@ -110,12 +112,15 @@ pub fn find_icon(root: &std::path::Path) -> Option<std::path::PathBuf> {
         root.join("assets").join("milora.ico"),
         root.join("app").join("assets").join("milora.ico"),
     ];
-    candidates.into_iter().find(|path| path.is_file()).or_else(|| {
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join("milora.ico")))
-            .filter(|path| path.is_file())
-    })
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.join("milora.ico")))
+                .filter(|path| path.is_file())
+        })
 }
 
 #[cfg(windows)]
@@ -134,12 +139,13 @@ unsafe fn run(
 
     let taskbar_created = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
     let tooltip = if zh {
-        "Milora 本地知识库"
+        format!("Milora 本地知识库 · {url}")
     } else {
-        "Milora knowledge base"
+        format!("Milora knowledge base · {url}")
     };
     let _ = CONTEXT.set(Context {
         url,
+        root,
         kb_dir,
         icon_path,
         quit,
@@ -169,7 +175,7 @@ unsafe fn run(
     let atom = unsafe { RegisterClassW(&class) };
     if atom == 0 {
         let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-        crate::logging::log(&root, "WARN", &format!("RegisterClassW 失败：{error}"));
+        crate::logging::log(&ctx.root, "WARN", &format!("RegisterClassW 失败：{error}"));
     }
 
     let hwnd = unsafe {
@@ -190,14 +196,14 @@ unsafe fn run(
     };
     if hwnd.is_null() {
         let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-        crate::logging::log(&root, "WARN", &format!("创建托盘窗口失败：{error}"));
+        crate::logging::log(&ctx.root, "WARN", &format!("创建托盘窗口失败：{error}"));
         return;
     }
 
     WINDOW.store(hwnd as isize, Ordering::SeqCst);
     let added = unsafe { add_icon(hwnd, ctx) };
     crate::logging::log(
-        &root,
+        &ctx.root,
         "INFO",
         if added {
             "托盘图标已添加"
@@ -210,12 +216,12 @@ unsafe fn run(
     loop {
         let result = unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) };
         if result == 0 {
-            crate::logging::log(&root, "INFO", "托盘消息循环收到 WM_QUIT");
+            crate::logging::log(&ctx.root, "INFO", "托盘消息循环收到 WM_QUIT");
             break;
         }
         if result == -1 {
             let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-            crate::logging::log(&root, "WARN", &format!("GetMessageW 失败：{error}"));
+            crate::logging::log(&ctx.root, "WARN", &format!("GetMessageW 失败：{error}"));
             break;
         }
         unsafe {
@@ -225,7 +231,7 @@ unsafe fn run(
     }
 
     WINDOW.store(0, Ordering::SeqCst);
-    crate::logging::log(&root, "INFO", "托盘线程结束");
+    crate::logging::log(&ctx.root, "INFO", "托盘线程结束");
 }
 
 #[cfg(windows)]
@@ -387,7 +393,7 @@ unsafe fn append(menu: HMENU, label: &str, id: u32) {
 #[cfg(windows)]
 unsafe fn open_page() {
     if let Some(context) = CONTEXT.get() {
-        crate::open_browser(&context.url);
+        crate::open_browser(&context.root, &context.url);
     }
 }
 
@@ -398,6 +404,9 @@ unsafe fn open_folder(path: &std::path::Path) {
 
 #[cfg(windows)]
 unsafe fn restart() {
+    if let Some(context) = CONTEXT.get() {
+        crate::logging::log(&context.root, "INFO", "托盘菜单：重启");
+    }
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::process::Command::new(exe).arg("--restart").spawn();
     }
@@ -407,6 +416,7 @@ unsafe fn restart() {
 #[cfg(windows)]
 unsafe fn exit() {
     if let Some(context) = CONTEXT.get() {
+        crate::logging::log(&context.root, "INFO", "托盘菜单：退出");
         context.quit.notify_one();
     }
     let hwnd = WINDOW.load(Ordering::SeqCst) as HWND;

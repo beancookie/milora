@@ -138,6 +138,43 @@ impl IndexState {
     }
 }
 
+/// 可以立即生效的配置项；修改后下一次提问 / 下一次索引就能用上。
+#[derive(Debug, Clone, Copy)]
+pub struct Hot {
+    pub top_k: usize,
+    pub snippet_chars: usize,
+    pub history_limit: usize,
+    pub pdf_ocr: bool,
+    pub pdf_ocr_dpi: f32,
+    pub pdf_ocr_max_pages: usize,
+}
+
+impl Default for Hot {
+    fn default() -> Self {
+        Self {
+            top_k: 3,
+            snippet_chars: 800,
+            history_limit: 6,
+            pdf_ocr: true,
+            pdf_ocr_dpi: 180.0,
+            pdf_ocr_max_pages: 200,
+        }
+    }
+}
+
+impl Hot {
+    pub fn from_config(cfg: &Config) -> Self {
+        Self {
+            top_k: cfg.top_k,
+            snippet_chars: cfg.snippet_chars,
+            history_limit: cfg.history_limit,
+            pdf_ocr: cfg.pdf_ocr,
+            pdf_ocr_dpi: cfg.pdf_ocr_dpi,
+            pdf_ocr_max_pages: cfg.pdf_ocr_max_pages,
+        }
+    }
+}
+
 /// 受互斥锁保护的可变状态。
 #[derive(Debug, Default)]
 pub struct Inner {
@@ -165,6 +202,8 @@ pub struct Inner {
     pub sync_pending: bool,
     /// 界面语言，由前端通过 `POST /api/lang` 同步。
     pub lang: Lang,
+    /// 配置页里可以立即生效的参数。
+    pub hot: Hot,
 }
 
 pub struct AppState {
@@ -221,6 +260,7 @@ impl AppState {
         let index = IndexState::load(&store);
         let mut inner = Inner::default();
         inner.index = index;
+        inner.hot = Hot::from_config(&cfg);
         inner.lang = store
             .setting("ui.lang")
             .map(|code| Lang::from_code(&code))
@@ -259,6 +299,16 @@ impl AppState {
         let lang = Lang::from_code(code);
         self.inner().lang = lang;
         lang.code()
+    }
+
+    /// 读取当前立即生效的配置。
+    pub fn hot(&self) -> Hot {
+        self.inner().hot
+    }
+
+    /// 配置页保存后刷新立即生效的配置。
+    pub fn set_hot(&self, hot: Hot) {
+        self.inner().hot = hot;
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -316,7 +366,12 @@ impl AppState {
             );
         }
         if let Some(current) = &inner.current {
-            if let Some(model) = self.registry.models.iter().find(|model| &model.id == current) {
+            if let Some(model) = self
+                .registry
+                .models
+                .iter()
+                .find(|model| &model.id == current)
+            {
                 return model.name.clone();
             }
             return current.clone();
