@@ -549,10 +549,10 @@ function renderPreview() {
         return;
       }
       box.innerHTML =
-        `<div class="preview-tabs mb-2" role="tablist" aria-label="${esc(t('corpus.previewTabs'))}">
-           <button type="button" class="preview-tab" data-image-tab="image" role="tab" aria-selected="true">${esc(t('corpus.tabImage'))}</button>
-           <button type="button" class="preview-tab" data-image-tab="ocr" role="tab" aria-selected="false">${esc(t('corpus.tabOcr'))}</button>
-         </div>
+        `<nav class="nav-tabs mb-2 w-fit" role="tablist" aria-label="${esc(t('corpus.previewTabs'))}">
+           <button type="button" class="nav-tab is-active" data-image-tab="image" role="tab" aria-selected="true">${esc(t('corpus.tabImage'))}</button>
+           <button type="button" class="nav-tab" data-image-tab="ocr" role="tab" aria-selected="false">${esc(t('corpus.tabOcr'))}</button>
+         </nav>
          ${imagePane}
          <div data-image-pane="ocr" class="hidden"><article class="preview-doc">${file.html}</article></div>`;
       bindImageTabs(box);
@@ -575,6 +575,7 @@ function bindImageTabs(box) {
   const show = (name, focus = false) => {
     for (const tab of tabs) {
       const active = tab.dataset.imageTab === name;
+      tab.classList.toggle('is-active', active);
       tab.setAttribute('aria-selected', active ? 'true' : 'false');
       tab.tabIndex = active ? 0 : -1;
       if (active && focus) tab.focus();
