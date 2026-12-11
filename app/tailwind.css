@@ -120,6 +120,24 @@
     @apply bg-primary/15 text-primary;
   }
 
+  /* 预览区页签：图片 / 识别文字 */
+  .preview-tabs {
+    @apply sticky top-0 z-10 grid grid-cols-2 gap-1 rounded-field border border-base-300/70 bg-base-300/70 p-1;
+    backdrop-filter: blur(8px);
+  }
+  .preview-tab {
+    @apply cursor-pointer rounded-[calc(var(--radius-field)-3px)] px-2 py-1.5 text-center text-[11.5px] font-medium text-base-content/55 transition;
+  }
+  .preview-tab:hover {
+    @apply bg-base-100/60 text-base-content/85;
+  }
+  .preview-tab[aria-selected="true"] {
+    @apply bg-base-100 text-primary shadow-sm;
+  }
+  .preview-tab:focus-visible {
+    @apply outline-2 outline-offset-1 outline-primary/60;
+  }
+
   /* 对话页的历史会话列表 */
   .history-item {
     @apply flex items-center gap-1 rounded-field border border-transparent px-1 py-0.5 transition hover:border-base-300/70 hover:bg-base-300/40;

@@ -549,9 +549,9 @@ function renderPreview() {
         return;
       }
       box.innerHTML =
-        `<div class="nav-tabs sticky top-0 z-10 mb-2" role="tablist">
-           <button type="button" class="nav-tab is-active" data-image-tab="image" role="tab">${esc(t('corpus.tabImage'))}</button>
-           <button type="button" class="nav-tab" data-image-tab="ocr" role="tab">${esc(t('corpus.tabOcr'))}</button>
+        `<div class="preview-tabs mb-2" role="tablist" aria-label="${esc(t('corpus.previewTabs'))}">
+           <button type="button" class="preview-tab" data-image-tab="image" role="tab" aria-selected="true">${esc(t('corpus.tabImage'))}</button>
+           <button type="button" class="preview-tab" data-image-tab="ocr" role="tab" aria-selected="false">${esc(t('corpus.tabOcr'))}</button>
          </div>
          ${imagePane}
          <div data-image-pane="ocr" class="hidden"><article class="preview-doc">${file.html}</article></div>`;
@@ -572,20 +572,28 @@ function renderPreview() {
 function bindImageTabs(box) {
   const tabs = Array.from(box.querySelectorAll('[data-image-tab]'));
   const panes = Array.from(box.querySelectorAll('[data-image-pane]'));
-  const show = (name) => {
+  const show = (name, focus = false) => {
     for (const tab of tabs) {
       const active = tab.dataset.imageTab === name;
-      tab.classList.toggle('is-active', active);
       tab.setAttribute('aria-selected', active ? 'true' : 'false');
+      tab.tabIndex = active ? 0 : -1;
+      if (active && focus) tab.focus();
     }
     for (const pane of panes) {
       pane.classList.toggle('hidden', pane.dataset.imagePane !== name);
     }
   };
-  for (const tab of tabs) {
-    tab.setAttribute('aria-selected', tab.classList.contains('is-active') ? 'true' : 'false');
+  tabs.forEach((tab, index) => {
     tab.addEventListener('click', () => show(tab.dataset.imageTab));
-  }
+    tab.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      const step = event.key === 'ArrowRight' ? 1 : tabs.length - 1;
+      show(tabs[(index + step) % tabs.length].dataset.imageTab, true);
+    });
+  });
+  const initial = tabs.find((tab) => tab.getAttribute('aria-selected') === 'true') || tabs[0];
+  if (initial) show(initial.dataset.imageTab);
 }
 
 function openFile(path) {
